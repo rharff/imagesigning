@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,7 +15,10 @@ import (
 	"imgsign/pkg/verifier"
 )
 
-const verificationTimeout = 8 * time.Second
+const (
+	verificationTimeout       = 20 * time.Second
+	verificationTimeoutReason = "verification_timeout"
+)
 
 var imageDigestPattern = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
 
@@ -144,8 +148,13 @@ func (h *verifierHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			ctx, cancel := context.WithTimeout(r.Context(), verificationTimeout)
 			err := h.verify(ctx, image)
+			timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded) ||
+				errors.Is(err, context.DeadlineExceeded)
 			cancel()
-			if err != nil {
+			if timedOut {
+				reason = verificationTimeoutReason
+				decision = "deny"
+			} else if err != nil {
 				reason = verifierReason(err)
 				decision = "deny"
 			}

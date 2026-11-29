@@ -66,13 +66,15 @@ menerapkannya.
 
 ## Keputusan dan log
 
-Request memiliki batas waktu verifikasi 8 detik. Pod hanya diizinkan jika
+Setiap image memiliki batas waktu verifikasi 20 detik; timeout dilaporkan
+dengan alasan `verification_timeout`. Timeout webhook Kubernetes
+(`timeoutSeconds`) membatasi seluruh AdmissionReview. Pod hanya diizinkan jika
 semua image dari `containers`, `initContainers`, dan `ephemeralContainers`
 valid. Tag ditolak dengan `tag_not_allowed`; penolakan verifier memakai kode
 alasan seperti `no_signature`, `bad_signature`, `digest_mismatch`, atau
-`repo_mismatch`; error registry, timeout, dan autentikasi menjadi
-`verify_error`. Semua keputusan ditolak (fail-closed) dan pesan response
-memuat image serta kode alasan.
+`repo_mismatch`; error registry dan autentikasi menjadi `verify_error`. Semua
+keputusan ditolak (fail-closed) dan pesan response memuat image serta kode
+alasan.
 
 Verifier menulis satu JSON object per keputusan ke stdout:
 

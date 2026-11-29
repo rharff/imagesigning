@@ -8,7 +8,7 @@ webhooks:
       - v1
     sideEffects: None
     failurePolicy: Fail
-    timeoutSeconds: 10
+    timeoutSeconds: 30
     clientConfig:
       service:
         name: imgsign-verifier

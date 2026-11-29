@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -108,6 +109,17 @@ func TestHandlerRejectsOperationalError(t *testing.T) {
 	})
 	response := callHandler(t, h, podReview(t, "uid-5", podJSON("ghcr.io/acme/app@sha256:"+strings.Repeat("d", 64))))
 	if response.Response.Allowed || response.Response.Status.Reason != "verify_error" {
+		t.Fatalf("unexpected response: %+v", response.Response)
+	}
+}
+
+func TestHandlerRejectsVerificationTimeout(t *testing.T) {
+	image := "ghcr.io/acme/app@sha256:" + strings.Repeat("e", 64)
+	h, _ := testHandler(func(context.Context, string) error {
+		return fmt.Errorf("registry request: %w", context.DeadlineExceeded)
+	})
+	response := callHandler(t, h, podReview(t, "uid-timeout", podJSON(image)))
+	if response.Response.Allowed || response.Response.Status.Reason != verificationTimeoutReason {
 		t.Fatalf("unexpected response: %+v", response.Response)
 	}
 }

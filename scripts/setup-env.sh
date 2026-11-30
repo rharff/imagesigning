@@ -68,20 +68,10 @@ if [[ -n "$REGISTRY_USER" || -n "$REGISTRY_TOKEN" ]]; then
     --docker-server="$registry_host" --docker-username="$REGISTRY_USER" \
     --docker-password="$REGISTRY_TOKEN" --dry-run=client -o yaml | kubectl apply -f -
   : "${POD_IMAGE_PULL_SECRET:=$GHCR_PULL_SECRET}"
-  registry_env_block="            - name: GHCR_USER
-              valueFrom:
-                secretKeyRef:
-                  name: ghcr-credentials
-                  key: username
-            - name: GHCR_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: ghcr-credentials
-                  key: token"
+  printf -v registry_env_block '            - name: GHCR_USER\n              valueFrom:\n                secretKeyRef:\n                  name: ghcr-credentials\n                  key: username\n            - name: GHCR_TOKEN\n              valueFrom:\n                secretKeyRef:\n                  name: ghcr-credentials\n                  key: token'
 fi
 if [[ -n "$POD_IMAGE_PULL_SECRET" ]]; then
-  pull_secret_block="      imagePullSecrets:
-        - name: ${POD_IMAGE_PULL_SECRET}"
+  printf -v pull_secret_block '      imagePullSecrets:\n        - name: %s' "$POD_IMAGE_PULL_SECRET"
 fi
 
 cat > "$tmp_dir/resources.yaml" <<EOF
@@ -100,7 +90,8 @@ spec:
       labels:
         app: ${VERIFIER_LABEL_K1}
     spec:
-${pull_secret_block:+$pull_secret_block$'\n'}      containers:
+${pull_secret_block}
+      containers:
         - name: verifier
           image: ${VERIFIER_IMAGE}
           imagePullPolicy: IfNotPresent
@@ -145,7 +136,8 @@ spec:
       labels:
         app: ${VERIFIER_LABEL_K2}
     spec:
-${pull_secret_block:+$pull_secret_block$'\n'}      containers:
+${pull_secret_block}
+      containers:
         - name: verifier
           image: ${VERIFIER_IMAGE}
           imagePullPolicy: IfNotPresent
@@ -256,6 +248,11 @@ webhooks:
         scope: Namespaced
 EOF
 
+if ! kubectl apply --dry-run=client -f "$tmp_dir/resources.yaml" >/dev/null; then
+  printf 'Manifest hasil render (baris awal):\n' >&2
+  nl -ba "$tmp_dir/resources.yaml" | sed -n '1,50p' >&2
+  die "Validasi manifest verifier gagal sebelum apply"
+fi
 kubectl apply -f "$tmp_dir/resources.yaml"
 kubectl -n "$VERIFIER_NAMESPACE" rollout status "deployment/$service_k1"
 kubectl -n "$VERIFIER_NAMESPACE" rollout status "deployment/$service_k2"

@@ -89,11 +89,11 @@ spec:
                             passwordVariable: 'GHCR_TOKEN'
                         ),
                         file(
-                            credentialsId: 'imgsign-private-key-mldsa',
+                            credentialsId: 'imgsign-private-key-ecdsa',
                             variable: 'IMGSIGN_PRIVATE_KEY'
                         )
                     ]) {
-                        sh 'imgsign sign --alg mldsa65 "$IMAGE_REF"'
+                        sh 'imgsign sign --alg ecdsa "$IMAGE_REF"'
                     }
                 }
             }

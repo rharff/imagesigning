@@ -78,4 +78,29 @@ artefak K2/K1, dan uji Mann-Whitney U (K0 vs K1, K0 vs K2, K1 vs K2, alpha 5%). 
 results/summary.csv dan results/summary.md, serta boxplot PNG untuk pipeline_ms, sign_ms,
 dan admission_ms.
 
+Tugas 7: scripts/collect-resources.py
+Ambil data CPU dan memori dari Prometheus HTTP API (PROM_URL di config.env, sumber
+data yang sama dengan Grafana) dan tulis results/resources.csv.
+Masukan: performance.csv dan windows.csv.
+- Pipeline: ambil nama Pod agen dari consoleText Jenkins (baris "Running on <pod> in"),
+  simpan di kolom agent_pod pada performance.csv. Per kontainer buildah, imgsign, dan
+  seluruh Pod: cpu_seconds = selisih container_cpu_usage_seconds_total antara
+  build_start dan build_end (dua instant query), mem_peak_mib = max_over_time dari
+  container_memory_working_set_bytes pada rentang build.
+- Verifier (windows.csv, test=admission): cpu_seconds_total dari selisih counter,
+  dikurangi laju idle x durasi jendela, lalu bagi jumlah permintaan. Ukur idle sekali per
+  kondisi (5 menit tanpa beban) ke results/idle.csv. Catat memori puncak dan memori idle.
+- Node: puncak CPU dan memori terpakai pada jendela dari node exporter.
+- Semua query berupa template di config.env (label namespace dan container bisa saya
+  sesuaikan). SCRAPE_INTERVAL_S juga di config.env. Beri peringatan di kolom warning jika
+  durasi jendela kurang dari 3 kali interval scrape.
+- Keluaran: resources.csv (test,condition,level,round_or_iteration,component,
+  cpu_seconds,mem_peak_mib,window_s,warning).
+
+Tugas 8: flag --stats pada imgsign sign
+Jika --stats aktif, setelah selesai cetak satu baris JSON ke stderr: cpu_user_ms,
+cpu_sys_ms, dan max_rss_kb dari syscall.Getrusage(RUSAGE_SELF). Stdout dan perilaku
+penandatanganan tidak boleh berubah. Sertakan uji unit. go vet dan go test harus lulus.
+Tambahkan --stats pada stage Sign di Jenkinsfile.k1 dan Jenkinsfile.k2.
+
 Keluaran akhir: ringkasan skrip dan urutan menjalankannya.

@@ -52,6 +52,7 @@ set +a
 : "${REGISTRY_TOKEN:=}"
 : "${GHCR_USER:=$REGISTRY_USER}"
 : "${GHCR_TOKEN:=$REGISTRY_TOKEN}"
+: "${IMGSIGN_BIN:=$(command -v imgsign || printf '%s' "$ROOT_DIR/imgsign")}"
 : "${LEGIT_K0:=}"
 : "${LEGIT_K1:=}"
 : "${LEGIT_K2:=}"
@@ -59,6 +60,17 @@ set +a
 : "${K1_PRIVATE_KEY:=keys/priv.pem}"
 : "${K2_PUBLIC_KEY:=keys-mldsa/pub.pem}"
 : "${K2_PRIVATE_KEY:=keys-mldsa/priv.pem}"
+
+export GHCR_USER GHCR_TOKEN
+
+imgsign() {
+  if [[ "$IMGSIGN_BIN" == */* ]]; then
+    [[ -x "$IMGSIGN_BIN" ]] || die "imgsign executable tidak ditemukan: $IMGSIGN_BIN"
+  else
+    command -v "$IMGSIGN_BIN" >/dev/null 2>&1 || die "imgsign tidak ditemukan di PATH"
+  fi
+  "$IMGSIGN_BIN" "$@"
+}
 
 mkdir -p "$RESULTS_DIR"
 
@@ -261,13 +273,11 @@ jenkins_trigger() {
   printf '%s' "$location"
 }
 
-jenkins_wait_build() {
-  local queue_url="$1" deadline queue_json number build_json building build_url
+jenkins_wait_build_start() {
+  local queue_url="$1" deadline queue_json number build_url
   deadline="$(( $(date +%s) + JENKINS_TIMEOUT_SECONDS ))"
-  number=''
-  build_url=''
-  while [[ -z "$number" || -z "$build_url" ]]; do
-    (( $(date +%s) < deadline )) || die "Timeout menunggu build keluar dari Jenkins queue: $queue_url"
+  while :; do
+    (( $(date +%s) < deadline )) || die "Timeout menunggu Jenkins build mulai: $queue_url"
     queue_json="$(curl -fsS -u "$JENKINS_USER:$JENKINS_TOKEN" "${queue_url%/}/api/json")" ||
       die "Gagal membaca Jenkins queue: $queue_url"
     if [[ "$(jq -r '.cancelled // false' <<<"$queue_json")" == true ]]; then
@@ -275,9 +285,18 @@ jenkins_wait_build() {
     fi
     number="$(jq -r '.executable.number // empty' <<<"$queue_json")"
     build_url="$(jq -r '.executable.url // empty' <<<"$queue_json")"
-    [[ -n "$number" && -n "$build_url" ]] || sleep "$JENKINS_POLL_SECONDS"
+    if [[ -n "$number" && -n "$build_url" ]]; then
+      JENKINS_STARTED_BUILD_NUMBER="$number"
+      JENKINS_STARTED_BUILD_URL="$build_url"
+      return 0
+    fi
+    sleep "$JENKINS_POLL_SECONDS"
   done
+}
 
+jenkins_wait_build_details() {
+  local number="$1" build_url="$2" deadline build_json building
+  deadline="$(( $(date +%s) + JENKINS_TIMEOUT_SECONDS ))"
   if [[ "$build_url" == "${JENKINS_URL%/}"* ]]; then
     :
   elif [[ "$build_url" == http* ]]; then
@@ -303,6 +322,25 @@ jenkins_wait_build() {
   done
 }
 
+jenkins_wait_build() {
+  local queue_url="$1" deadline queue_json number build_url
+  deadline="$(( $(date +%s) + JENKINS_TIMEOUT_SECONDS ))"
+  number=''
+  build_url=''
+  while [[ -z "$number" || -z "$build_url" ]]; do
+    (( $(date +%s) < deadline )) || die "Timeout menunggu build keluar dari Jenkins queue: $queue_url"
+    queue_json="$(curl -fsS -u "$JENKINS_USER:$JENKINS_TOKEN" "${queue_url%/}/api/json")" ||
+      die "Gagal membaca Jenkins queue: $queue_url"
+    if [[ "$(jq -r '.cancelled // false' <<<"$queue_json")" == true ]]; then
+      die "Build Jenkins dibatalkan saat masih di queue: $queue_url"
+    fi
+    number="$(jq -r '.executable.number // empty' <<<"$queue_json")"
+    build_url="$(jq -r '.executable.url // empty' <<<"$queue_json")"
+    [[ -n "$number" && -n "$build_url" ]] || sleep "$JENKINS_POLL_SECONDS"
+  done
+  jenkins_wait_build_details "$number" "$build_url"
+}
+
 jenkins_stages_json() {
   local build_url="$1"
   curl -fsS -u "$JENKINS_USER:$JENKINS_TOKEN" "${build_url}/wfapi/describe"
@@ -320,7 +358,7 @@ append_stage_rows() {
     [.stages[]? | walk][]
     | [ $iteration, $condition, $build, .name, (.duration | tostring) ] | @csv
   ' <<<"$stages_json")" || die "Gagal membaca daftar Jenkins stages"
-  if [[ -n "$rows" ]] && ! csv_has "$file" "\"$iteration\",\"$condition\",\"$build\","; then
+  if [[ -n "$rows" ]] && ! csv_has "$file" "\"$iteration\",\"$condition\",\"$build_number\","; then
     printf '%s\n' "$rows" >> "$file"
   fi
 }

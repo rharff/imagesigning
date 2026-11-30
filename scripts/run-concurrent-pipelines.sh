@@ -46,8 +46,7 @@ for level in $PIPELINE_LEVELS; do
       "${job_url}/api/json?tree=concurrentBuild")" ||
       die "Gagal memeriksa konfigurasi Jenkins job $condition"
     if [[ "$(jq -r '.concurrentBuild // false' <<<"$job_json")" != true ]]; then
-      printf 'PERINGATAN: Jenkins job %s tidak mengizinkan build paralel; permintaan level=%s mungkin mengantre.\n' \
-        "$condition" "$level" >&2
+      die "Jenkins job $condition tidak mengizinkan build paralel; eksperimen level=$level tidak valid"
     fi
 
     for ((round = 1; round <= PIPELINE_ROUNDS; round++)); do
@@ -57,14 +56,21 @@ for level in $PIPELINE_LEVELS; do
       fi
 
       start_ms="$(now_ms)"
-      queue_urls=()
+      build_numbers=()
+      build_urls=()
       for ((build_index = 1; build_index <= level; build_index++)); do
-        queue_urls+=("$(jenkins_trigger "$job_url")")
+        queue_url="$(jenkins_trigger "$job_url")"
+        # Wait until this item is scheduled so Jenkins cannot merge identical queued triggers.
+        jenkins_wait_build_start "$queue_url"
+        build_numbers+=("$JENKINS_STARTED_BUILD_NUMBER")
+        build_urls+=("$JENKINS_STARTED_BUILD_URL")
       done
 
       failed=0
       for ((build_index = 1; build_index <= level; build_index++)); do
-        jenkins_wait_build "${queue_urls[$((build_index - 1))]}"
+        jenkins_wait_build_details \
+          "${build_numbers[$((build_index - 1))]}" \
+          "${build_urls[$((build_index - 1))]}"
         build_number="$JENKINS_BUILD_NUMBER"
         build_json="$JENKINS_BUILD_JSON"
         build_url="$JENKINS_BUILD_URL"

@@ -2,6 +2,7 @@
 """Summarize experiment CSVs and create metric boxplots."""
 
 import argparse
+import os
 from pathlib import Path
 
 import matplotlib
@@ -13,7 +14,9 @@ from scipy.stats import mannwhitneyu
 
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS = ROOT / "results"
+RESULTS = Path(os.environ.get("RESULTS_DIR", ROOT / "results")).expanduser()
+if not RESULTS.is_absolute():
+    RESULTS = ROOT / RESULTS
 CONDITIONS = ("K0", "K1", "K2")
 METRICS = ("pipeline_ms", "sign_ms", "admission_ms", "apply_ms")
 
@@ -235,7 +238,7 @@ def main() -> None:
         "",
         "## Boxplot",
         "",
-        "Dibuat untuk pipeline_ms, sign_ms, dan admission_ms sebagai file PNG di folder results/.",
+        "Dibuat untuk pipeline_ms, sign_ms, dan admission_ms sebagai file PNG di direktori hasil yang dipilih.",
         "",
     ])
     (RESULTS / "summary.md").write_text("\n".join(md), encoding="utf-8")
@@ -245,7 +248,7 @@ def main() -> None:
         labels = [condition for condition in CONDITIONS if not samples[condition].empty]
         fig, ax = plt.subplots(figsize=(7, 4))
         if labels:
-            ax.boxplot([samples[label].tolist() for label in labels], labels=labels)
+            ax.boxplot([samples[label].tolist() for label in labels], tick_labels=labels)
         else:
             ax.text(0.5, 0.5, "Tidak ada data", ha="center", va="center")
             ax.set_xticks([])

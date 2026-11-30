@@ -25,10 +25,20 @@ spec:
     }
 
     stages {
+        stage('Checkout User Service') {
+            steps {
+                dir('user-service') {
+                    git branch: 'main',
+                        credentialsId: 'github-cred',
+                        url: "https://${REPO_PATH}"
+                }
+            }
+        }
+
         stage('Build Image') {
             steps {
                 container('buildah') {
-                    sh 'buildah build --label ci.build="$BUILD_NUMBER" -t "$IMAGE_FULL" .'
+                    sh 'buildah build --label ci.build="$BUILD_NUMBER" -t "$IMAGE_FULL" user-service'
                 }
             }
         }

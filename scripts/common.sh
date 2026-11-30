@@ -262,10 +262,11 @@ jenkins_trigger() {
 }
 
 jenkins_wait_build() {
-  local queue_url="$1" deadline queue_json number build_json building
+  local queue_url="$1" deadline queue_json number build_json building build_url
   deadline="$(( $(date +%s) + JENKINS_TIMEOUT_SECONDS ))"
   number=''
-  while [[ -z "$number" ]]; do
+  build_url=''
+  while [[ -z "$number" || -z "$build_url" ]]; do
     (( $(date +%s) < deadline )) || die "Timeout menunggu build keluar dari Jenkins queue: $queue_url"
     queue_json="$(curl -fsS -u "$JENKINS_USER:$JENKINS_TOKEN" "${queue_url%/}/api/json")" ||
       die "Gagal membaca Jenkins queue: $queue_url"
@@ -273,12 +274,19 @@ jenkins_wait_build() {
       die "Build Jenkins dibatalkan saat masih di queue: $queue_url"
     fi
     number="$(jq -r '.executable.number // empty' <<<"$queue_json")"
-    [[ -n "$number" ]] || sleep "$JENKINS_POLL_SECONDS"
+    build_url="$(jq -r '.executable.url // empty' <<<"$queue_json")"
+    [[ -n "$number" && -n "$build_url" ]] || sleep "$JENKINS_POLL_SECONDS"
   done
 
-  local build_url="${queue_url%/}"
-  build_url="${build_url%/queue/item/*}"
-  build_url="${build_url}/$number"
+  if [[ "$build_url" == "${JENKINS_URL%/}"* ]]; then
+    :
+  elif [[ "$build_url" == http* ]]; then
+    build_url_path="$(sed -E 's#^https?://[^/]+##' <<<"$build_url")"
+    build_url="${JENKINS_URL%/}${build_url_path}"
+  else
+    build_url="${JENKINS_URL%/}/${build_url#/}"
+  fi
+  build_url="${build_url%/}"
   while :; do
     (( $(date +%s) < deadline )) || die "Timeout menunggu Jenkins build #$number"
     build_json="$(curl -fsS -u "$JENKINS_USER:$JENKINS_TOKEN" \

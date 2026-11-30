@@ -98,47 +98,6 @@ spec:
                 }
             }
         }
-
-        stage('Update Deployment Manifest') {
-            when { expression { env.SKIP_BUILD != 'true' } }
-            steps {
-                container('buildah') {
-                    withCredentials([usernamePassword(
-                        credentialsId: 'github-cred',
-                        usernameVariable: 'GIT_USER',
-                        passwordVariable: 'GIT_TOKEN'
-                    )]) {
-                        sh '''
-                            set -e
-
-                            test -f "$MANIFEST_PATH"
-
-                            sed -i -E \
-                                "s#^([[:space:]]*image:[[:space:]]*).*user-service.*#\\1${IMAGE_REF}#" \
-                                "$MANIFEST_PATH"
-
-                            grep -Fq "image: ${IMAGE_REF}" "$MANIFEST_PATH"
-
-                            export HOME=/tmp
-                            git config --global --add safe.directory "$WORKSPACE"
-                            git config user.name "Jenkins"
-                            git config user.email "jenkins@localhost"
-
-                            if git diff --quiet -- "$MANIFEST_PATH"; then
-                                echo "Manifest sudah menggunakan ${IMAGE_REF}"
-                                exit 0
-                            fi
-
-                            git add "$MANIFEST_PATH"
-                            git commit -m "Update user-service image to ${IMAGE_REF} [skip ci]"
-
-                            git remote set-url origin "https://${GIT_USER}:${GIT_TOKEN}@${REPO_PATH}"
-                            git push origin HEAD:main
-                        '''
-                    }
-                }
-            }
-        }
     }
 
     post {

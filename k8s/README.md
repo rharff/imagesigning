@@ -124,3 +124,28 @@ kubectl -n security rollout status deployment/imgsign-verifier
 kubectl get validatingwebhookconfiguration imgsign-verifier
 kubectl -n security logs deployment/imgsign-verifier --tail=50
 ```
+
+## 11. Hapus seluruh resource verifier
+
+Perintah berikut menghapus webhook, deployment (termasuk semua pod/replica),
+service, dan Secret verifier. Namespace `security` tetap ada:
+
+```bash
+kubectl delete validatingwebhookconfiguration imgsign-verifier --ignore-not-found
+kubectl -n security delete \
+  deployment/imgsign-verifier \
+  service/imgsign-verifier \
+  secret/imgsign-verifier-tls \
+  secret/imgsign-public-key \
+  secret/ghcr-credentials \
+  secret/ghcr-pull \
+  --ignore-not-found
+```
+
+Jika namespace `security` memang khusus untuk verifier dan semua isinya boleh
+dihapus, hapus namespace juga. Ini akan menghapus **semua** resource di namespace
+tersebut, bukan hanya verifier:
+
+```bash
+kubectl delete namespace security
+```

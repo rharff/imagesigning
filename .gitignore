@@ -1,4 +1,5 @@
 /keys*/
+/scripts/config.env
 imgsign
 k8s/verifier.crt
 k8s/verifier.key

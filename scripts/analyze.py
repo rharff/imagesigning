@@ -110,6 +110,166 @@ def format_value(value) -> str:
     return str(value)
 
 
+def resource_plot(
+    resources: pd.DataFrame,
+    test: str,
+    components: tuple[str, ...],
+    categories: list[tuple[str, str, str]],
+    output_name: str,
+    title: str,
+) -> None:
+    if resources.empty:
+        return
+
+    def normalized_level(value) -> str:
+        if pd.isna(value) or not str(value).strip():
+            return ""
+        try:
+            number = float(value)
+        except ValueError:
+            return str(value)
+        return str(int(number)) if number.is_integer() else str(number)
+
+    cpu_ylabel = (
+        "CPU per request (seconds)"
+        if test == "concurrent-admission"
+        else "CPU used (seconds)"
+    )
+    metrics = (
+        ("cpu_seconds", cpu_ylabel),
+        ("mem_peak_mib", "Peak memory (MiB)"),
+    )
+    fig, axes = plt.subplots(
+        len(metrics),
+        len(components),
+        figsize=(5 * len(components), 8),
+        squeeze=False,
+    )
+    colors = {"K0": "#6b7280", "K1": "#2563eb", "K2": "#d97706"}
+
+    for row_index, (metric, ylabel) in enumerate(metrics):
+        for column_index, component in enumerate(components):
+            ax = axes[row_index][column_index]
+            component_rows = resources.loc[
+                (resources["test"] == test)
+                & (resources["component"] == component)
+            ]
+            means: list[float] = []
+            deviations: list[float] = []
+            labels: list[str] = []
+            available: list[bool] = []
+            category_colors: list[str] = []
+
+            for condition, level, category_label in categories:
+                selected = component_rows.loc[
+                    (component_rows["condition"] == condition)
+                    & (component_rows["level"].map(normalized_level) == level)
+                ]
+                values = pd.to_numeric(selected[metric], errors="coerce").dropna()
+                has_values = not values.empty
+                available.append(has_values)
+                means.append(float(values.mean()) if has_values else 0.0)
+                deviations.append(
+                    float(values.std(ddof=1))
+                    if len(values) > 1
+                    else 0.0
+                )
+                sample_label = f"{category_label}\nn={len(values)}"
+                if not has_values:
+                    sample_label += "\nno data"
+                labels.append(sample_label)
+                category_colors.append(colors.get(condition, "#6b7280"))
+
+            positions = list(range(len(categories)))
+            for index, has_values in enumerate(available):
+                if has_values:
+                    ax.bar(
+                        positions[index],
+                        means[index],
+                        yerr=deviations[index],
+                        capsize=3,
+                        color=category_colors[index],
+                        width=0.72,
+                    )
+
+            ax.set_xticks(positions, labels, rotation=35, ha="right")
+            ax.set_ylabel(ylabel)
+            ax.set_title(component)
+            ax.grid(axis="y", alpha=0.25)
+            ax.set_axisbelow(True)
+
+    handles = [
+        plt.Rectangle((0, 0), 1, 1, color=colors[condition], label=condition)
+        for condition in ("K0", "K1", "K2")
+        if any(category[0] == condition for category in categories)
+    ]
+    fig.suptitle(title, y=0.995)
+    fig.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.965),
+        ncol=len(handles),
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.savefig(RESULTS / output_name, dpi=150)
+    plt.close(fig)
+
+
+def create_resource_plots(resources: pd.DataFrame) -> list[str]:
+    if resources.empty:
+        return []
+
+    created: list[str] = []
+    performance_categories = [
+        (condition, "", condition) for condition in CONDITIONS
+    ]
+    pipeline_categories = [
+        (condition, str(level), f"{condition} P={level}")
+        for condition in CONDITIONS
+        for level in (3, 5)
+    ]
+    admission_categories = [
+        (condition, str(level), f"{condition} C={level}")
+        for condition in ("K1", "K2")
+        for level in (1, 5, 10)
+    ]
+    plots = (
+        (
+            "performance",
+            ("buildah", "imgsign", "pod_total"),
+            performance_categories,
+            "resource-performance.png",
+            "Resource usage: sequential performance runs",
+        ),
+        (
+            "concurrent-pipelines",
+            ("buildah", "imgsign", "pod_total"),
+            pipeline_categories,
+            "resource-concurrent-pipelines.png",
+            "Resource usage: concurrent Jenkins pipelines",
+        ),
+        (
+            "concurrent-admission",
+            ("verifier_per_request",),
+            admission_categories,
+            "resource-concurrent-admission.png",
+            "Verifier resource usage: concurrent admission",
+        ),
+    )
+    for test, components, categories, filename, title in plots:
+        if (resources["test"] == test).any():
+            resource_plot(
+                resources,
+                test,
+                components,
+                categories,
+                filename,
+                title,
+            )
+            created.append(filename)
+    return created
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Analisis hasil eksperimen imgsign.")
     parser.parse_args()
@@ -126,6 +286,7 @@ def main() -> None:
     stages = read_csv("stages.csv")
     sizes = read_csv("size.csv")
     admission_rounds = read_csv("admission-rounds.csv")
+    resources = read_csv("resources.csv")
 
     rows: list[dict] = []
     distributions: dict[str, dict[str, pd.Series]] = {}
@@ -258,6 +419,27 @@ def main() -> None:
         fig.tight_layout()
         fig.savefig(RESULTS / f"{metric}.png", dpi=150)
         plt.close(fig)
+
+    resource_plots = create_resource_plots(resources)
+    if resource_plots:
+        warning_count = (
+            int(resources["warning"].fillna("").astype(bool).sum())
+            if "warning" in resources
+            else 0
+        )
+        with (RESULTS / "summary.md").open("a", encoding="utf-8") as file:
+            file.write(
+                "\n## Resource comparison\n\n"
+                "Bars show the mean across recorded windows; error bars show "
+                "sample standard deviation. CPU is accumulated CPU time "
+                "(verifier CPU is idle-adjusted and divided by request count); "
+                "memory is peak MiB. Missing measurements are labeled `no data`, "
+                "not treated as zero. Check `resources.csv` warning column "
+                f"before interpreting the charts ({warning_count} rows have warnings).\n\n"
+            )
+            for filename in resource_plots:
+                file.write(f"- [{filename}]({filename})\n")
+            file.write("")
 
     print(f"Ringkasan tersimpan: {summary_path} dan {RESULTS / 'summary.md'}")
 

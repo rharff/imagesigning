@@ -46,3 +46,11 @@ Rasio rata-rata total artifact bytes K2/K1: 4.6963.
 ## Boxplot
 
 Dibuat untuk pipeline_ms, sign_ms, dan admission_ms sebagai file PNG di direktori hasil yang dipilih.
+
+## Resource comparison
+
+Bars show the mean across recorded windows; error bars show sample standard deviation. CPU is accumulated CPU time (verifier CPU is idle-adjusted and divided by request count); memory is peak MiB. Missing measurements are labeled `no data`, not treated as zero. Check `resources.csv` warning column before interpreting the charts (294 rows have warnings).
+
+- [resource-performance.png](resource-performance.png)
+- [resource-concurrent-pipelines.png](resource-concurrent-pipelines.png)
+- [resource-concurrent-admission.png](resource-concurrent-admission.png)

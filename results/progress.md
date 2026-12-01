@@ -69,6 +69,7 @@ Percobaan pertama K2/C=1 putaran 1 mengalami dua error TLS `bad record MAC` dan 
 - [idle.csv](./final/idle.csv): baseline idle verifier K1/K2, masing-masing 300 detik.
 - `agent_pod` berhasil diisi untuk 60/60 baris `performance.csv`.
 - Ada warning yang perlu dipertimbangkan saat menafsirkan metrik: beberapa counter CPU belum memiliki sampel tepat di awal window sehingga collector memakai baseline nol; 12 window admission (concurrency 5/10) lebih pendek dari 3 interval scrape; dan enam window concurrency 10 tidak memiliki sampel CPU node. Warning rinci tetap tersedia di kolom `warning` pada `resources.csv`.
+- Grafik perbandingan resource: [run performa](./final/resource-performance.png), [pipeline konkuren](./final/resource-concurrent-pipelines.png), dan [admission konkuren](./final/resource-concurrent-admission.png). Batang menunjukkan mean per window dan error bar simpangan baku; data kosong (misalnya container `imgsign` pada K0) tidak dianggap nol. Lihat bagian Resource comparison di [summary.md](./final/summary.md) sebelum menafsirkan hasil.
 
 ## Catatan implementasi dan cleanup
 

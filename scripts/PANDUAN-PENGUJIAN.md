@@ -133,7 +133,10 @@ bash scripts/run-concurrent-admission.sh
   ada 120 build; prosesnya dapat lama. Biarkan Jenkins, cluster, koneksi jaringan,
   dan komputer tetap aktif.
 - **Concurrent admission**: mengirim 900 server-side dry-run pada default penuh.
-  Tidak membuat Pod permanen.
+  Sebelum pengukuran, skrip menjalankan satu gelombang warm-up per kombinasi
+  kondisi dan C (jumlah request warm-up sama dengan C). Default menambah 32
+  request warm-up, dicatat terpisah di `admission-warmup.csv` dan tidak masuk
+  ke metrik atau jumlah 900 request pengukuran. Tidak membuat Pod permanen.
 
 Sebelum mulai, `--help` tersedia pada skrip shell dan skrip Python:
 
@@ -176,6 +179,7 @@ Pada nilai default dan run tanpa interupsi, jumlah baris data yang diharapkan:
 | `pipeline-failures.csv` | 30 |
 | `windows.csv` | 48 (30 pipeline + 18 admission) |
 | `admission.csv` | 900 |
+| `admission-warmup.csv` | 32 (request warm-up; terpisah dari pengukuran) |
 | `admission-rounds.csv` | 18 |
 | `resources.csv` | 396 |
 | `idle.csv` | 2 |
@@ -196,6 +200,9 @@ durasi internal admission.
 - Gunakan `RESULTS_DIR` yang sama untuk melanjutkan run yang terhenti; skrip
   melewati iterasi/putaran yang sudah tercatat. Periksa Jenkins terlebih dahulu
   untuk memastikan tidak ada build lama yang masih berjalan.
+- Warm-up dicatat per request di `admission-warmup.csv`. Jika pengukuran suatu
+  kondisi/C sudah dimulai sebelum warm-up tercatat (misalnya melanjutkan data
+  lama), skrip tidak menjalankan warm-up terlambat dan memberi peringatan.
 - Jika terjadi error Kubernetes/Jenkins/Prometheus, simpan pesan error dan
   tandai percobaannya sebagai anomali. Jangan mengubah hasil mentah menjadi
   sukses atau mengganti durasi terukur; estimasi harus dicatat terpisah dan

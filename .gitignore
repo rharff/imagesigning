@@ -5,3 +5,4 @@ k8s/verifier.crt
 k8s/verifier.key
 __pycache__/
 *.py[cod]
+/docs/PROYEK AKHIR.docx

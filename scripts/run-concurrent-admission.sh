@@ -20,7 +20,9 @@ Usage: scripts/run-concurrent-admission.sh
 
 Menjalankan dry-run admission untuk image sah K1/K2 dengan tingkat paralel
 ADMISSION_LEVELS, ADMISSION_REQUESTS per putaran, selama ADMISSION_ROUNDS.
-Hasil ditulis ke admission.csv, windows.csv, dan admission-rounds.csv.
+Sebelum tiap level concurrency, satu gelombang warm-up (sebanyak C request)
+dijalankan dan dicatat terpisah di admission-warmup.csv.
+Hasil pengukuran ditulis ke admission.csv, windows.csv, dan admission-rounds.csv.
 HELP
   exit 0
 fi
@@ -47,9 +49,11 @@ need_config LEGIT_K1 LEGIT_K2
 [[ "$ADMISSION_REQUESTS" =~ ^[1-9][0-9]*$ ]] || die "ADMISSION_REQUESTS harus integer positif"
 
 admission_file="$RESULTS_DIR/admission.csv"
+warmup_file="$RESULTS_DIR/admission-warmup.csv"
 windows_file="$RESULTS_DIR/windows.csv"
 rounds_file="$RESULTS_DIR/admission-rounds.csv"
 csv_init "$admission_file" 'condition,level,round,request,start_ms,end_ms,exit_code,decision,reason'
+csv_init "$warmup_file" 'condition,level,round,request,start_ms,end_ms,exit_code,decision,reason'
 csv_init "$windows_file" 'test,condition,level,round,start_ms,end_ms'
 csv_init "$rounds_file" 'condition,level,round,denied_valid_image,average_duration_ms,decision_log_count'
 
@@ -59,6 +63,65 @@ for condition in K1 K2; do
   selector="$(condition_verifier_selector "$condition")"
   for level in $ADMISSION_LEVELS; do
     [[ "$level" =~ ^[1-9][0-9]*$ ]] || die "ADMISSION_LEVELS memuat nilai tidak valid: $level"
+
+    warmup_complete=true
+    for ((request = 1; request <= level; request++)); do
+      warmup_pattern="\"$condition\",\"$level\",\"warmup\",\"$request\","
+      if ! csv_has "$warmup_file" "$warmup_pattern"; then
+        warmup_complete=false
+      fi
+    done
+    if [[ "$warmup_complete" != true ]]; then
+      if csv_has "$admission_file" "\"$condition\",\"$level\","; then
+        printf 'PERINGATAN: pengukuran %s C=%s sudah dimulai tanpa warm-up; tidak menjalankan warm-up terlambat.\n' \
+          "$condition" "$level" >&2
+      else
+        tmp_dir="$(mktemp -d)"
+        trap 'rm -rf "$tmp_dir"' EXIT
+        missing_warmup=()
+        for ((request = 1; request <= level; request++)); do
+          warmup_pattern="\"$condition\",\"$level\",\"warmup\",\"$request\","
+          if ! csv_has "$warmup_file" "$warmup_pattern"; then
+            missing_warmup+=("$request")
+          fi
+        done
+        if ((${#missing_warmup[@]} > 0)); then
+          printf '%s\n' "${missing_warmup[@]}" |
+            xargs -r -P "$level" -I{} bash "$SCRIPT_DIR/run-concurrent-admission.sh" \
+              --worker "$condition" "$level" warmup '{}' "$image" "$tmp_dir"
+        fi
+
+        for ((request = 1; request <= level; request++)); do
+          row_file="$tmp_dir/$request.csv"
+          if [[ -f "$row_file" ]]; then
+            printf '%s\n' "$(cat "$row_file")" >> "$warmup_file"
+          fi
+        done
+
+        missing_warmup=()
+        for ((request = 1; request <= level; request++)); do
+          warmup_pattern="\"$condition\",\"$level\",\"warmup\",\"$request\","
+          if ! csv_has "$warmup_file" "$warmup_pattern"; then
+            missing_warmup+=("$request")
+          fi
+        done
+        ((${#missing_warmup[@]} == 0)) ||
+          die "Warm-up tidak lengkap untuk $condition C=$level"
+        printf 'Warm-up %s C=%s selesai (%s request); tidak termasuk hasil pengukuran.\n' \
+          "$condition" "$level" "$level"
+        rm -rf "$tmp_dir"
+        trap - EXIT
+      fi
+    fi
+    denied_warmup="$(awk -F, -v c="\"$condition\"" -v l="\"$level\"" '
+      NR > 1 && $1 == c && $2 == l && $3 == "\"warmup\"" && $8 == "\"denied\"" {
+        denied++
+      }
+      END { print denied + 0 }
+    ' "$warmup_file")"
+    ((denied_warmup == 0)) ||
+      die "Warm-up image sah ditolak untuk $condition C=$level"
+
     for ((round = 1; round <= ADMISSION_ROUNDS; round++)); do
       window_pattern="\"concurrent-admission\",\"$condition\",\"$level\",\"$round\","
       round_pattern="\"$condition\",\"$level\",\"$round\","

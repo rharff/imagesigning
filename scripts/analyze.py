@@ -2,13 +2,16 @@
 """Summarize experiment CSVs and create metric boxplots."""
 
 import argparse
+import math
 import os
+import re
 from pathlib import Path
 
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator
 import pandas as pd
 from scipy.stats import mannwhitneyu
 
@@ -18,7 +21,32 @@ RESULTS = Path(os.environ.get("RESULTS_DIR", ROOT / "results")).expanduser()
 if not RESULTS.is_absolute():
     RESULTS = ROOT / RESULTS
 CONDITIONS = ("K0", "K1", "K2")
-METRICS = ("pipeline_ms", "sign_ms", "admission_ms", "apply_ms")
+SIGN_METRICS = (
+    "sign_ms_sequential",
+    "sign_ms_concurrent_p3",
+    "sign_ms_concurrent_p5",
+)
+ADMISSION_METRICS = (
+    "admission_ms_sequential",
+    "admission_ms_concurrent_c1",
+    "admission_ms_concurrent_c5",
+    "admission_ms_concurrent_c10",
+)
+METRIC_LABELS = {
+    "sign_ms_sequential": "sign_ms (berurutan)",
+    "sign_ms_concurrent_p3": "sign_ms (konkuren P=3)",
+    "sign_ms_concurrent_p5": "sign_ms (konkuren P=5)",
+    "admission_ms_sequential": "admission_ms (berurutan)",
+    "admission_ms_concurrent_c1": "admission_ms (konkuren C=1)",
+    "admission_ms_concurrent_c5": "admission_ms (konkuren C=5)",
+    "admission_ms_concurrent_c10": "admission_ms (konkuren C=10)",
+}
+METRICS = (
+    "pipeline_ms",
+    *SIGN_METRICS,
+    *ADMISSION_METRICS,
+    "apply_ms",
+)
 
 
 def read_csv(name: str) -> pd.DataFrame:
@@ -43,35 +71,39 @@ def metric_samples(metric: str, performance: pd.DataFrame, stages: pd.DataFrame,
                 performance.loc[performance.condition == condition, metric],
                 errors="coerce",
             ).dropna()
-    elif metric == "sign_ms" and not stages.empty:
+    elif metric in SIGN_METRICS and not stages.empty:
         sign_rows = stages.loc[stages.stage.astype(str).str.casefold() == "sign"]
+        iterations = sign_rows["iteration"].fillna("").astype(str)
+        if metric == "sign_ms_sequential":
+            sign_rows = sign_rows.loc[~iterations.str.startswith("cp")]
+        elif metric == "sign_ms_concurrent_p3":
+            sign_rows = sign_rows.loc[iterations.str.startswith("cp3-")]
+        else:
+            sign_rows = sign_rows.loc[iterations.str.startswith("cp5-")]
         for condition in CONDITIONS:
             samples[condition] = pd.to_numeric(
                 sign_rows.loc[sign_rows.condition == condition, "duration_ms"],
                 errors="coerce",
             ).dropna()
-    elif metric == "admission_ms":
-        collected: dict[str, list[float]] = {condition: [] for condition in CONDITIONS}
-        if not performance.empty and "admission_ms" in performance:
+    elif metric in ADMISSION_METRICS:
+        if metric == "admission_ms_sequential" and not performance.empty:
             for condition in CONDITIONS:
-                values = pd.to_numeric(
+                samples[condition] = pd.to_numeric(
                     performance.loc[performance.condition == condition, "admission_ms"],
                     errors="coerce",
                 ).dropna()
-                collected[condition].extend(values.tolist())
-        if not admission_rounds.empty and "average_duration_ms" in admission_rounds:
+        elif not admission_rounds.empty and "average_duration_ms" in admission_rounds:
+            level = metric.rsplit("_c", maxsplit=1)[1]
             for condition in CONDITIONS:
-                values = pd.to_numeric(
-                    admission_rounds.loc[
-                        admission_rounds.condition == condition, "average_duration_ms"
-                    ],
+                selected = admission_rounds.loc[
+                    (admission_rounds.condition == condition)
+                    & (admission_rounds.level.astype(str) == level),
+                    "average_duration_ms",
+                ]
+                samples[condition] = pd.to_numeric(
+                    selected,
                     errors="coerce",
                 ).dropna()
-                collected[condition].extend(values.tolist())
-        samples = {
-            condition: pd.Series(collected[condition], dtype="float64")
-            for condition in CONDITIONS
-        }
     return samples
 
 
@@ -108,6 +140,136 @@ def format_value(value) -> str:
     if isinstance(value, float):
         return f"{value:.4f}"
     return str(value)
+
+
+def add_figure_legend(fig, note: str | None = None) -> None:
+    fig.text(
+        0.5,
+        0.12,
+        "K0 = tanpa signing | K1 = ECDSA P-256 | K2 = ML-DSA-65",
+        ha="center",
+        fontsize=8,
+    )
+    fig.text(
+        0.5,
+        0.09,
+        "P = jumlah pipeline Jenkins serentak",
+        ha="center",
+        fontsize=8,
+    )
+    fig.text(
+        0.5,
+        0.06,
+        "C = jumlah request admission serentak",
+        ha="center",
+        fontsize=8,
+    )
+    fig.text(
+        0.5,
+        0.03,
+        "n = jumlah sampel valid",
+        ha="center",
+        fontsize=8,
+    )
+    if note:
+        fig.text(0.5, 0.006, note, ha="center", fontsize=7.5)
+
+
+def set_panel_y_scale(ax, values: list[float]) -> None:
+    if not values:
+        return
+    data_min, data_max = min(values), max(values)
+    span = data_max - data_min
+    margin = max(span * 0.08, max(abs(data_min), abs(data_max)) * 0.001, 1)
+    ax.set_ylim(data_min - margin, data_max + margin)
+    ax.yaxis.set_major_locator(
+        MaxNLocator(nbins=5, steps=[1, 2, 2.5, 5, 10])
+    )
+    ax.tick_params(axis="y", labelleft=True, labelsize=8)
+
+
+def create_sign_plot(distributions: dict[str, dict[str, pd.Series]]) -> None:
+    titles = {
+        "sign_ms_sequential": "Berurutan",
+        "sign_ms_concurrent_p3": "Konkuren P=3",
+        "sign_ms_concurrent_p5": "Konkuren P=5",
+    }
+    fig, axes = plt.subplots(
+        1, len(SIGN_METRICS), figsize=(14, 4), squeeze=False
+    )
+    for ax, metric in zip(axes[0], SIGN_METRICS):
+        samples = distributions[metric]
+        labels = [condition for condition in ("K1", "K2") if not samples[condition].empty]
+        if labels:
+            values = [samples[label].tolist() for label in labels]
+            counts = ", ".join(
+                f"{label} n={len(samples[label])}" for label in labels
+            )
+            ax.boxplot(values, tick_labels=labels)
+            ax.set_title(f"{titles[metric]}\n{counts}")
+        else:
+            ax.text(0.5, 0.5, "Tidak ada data", ha="center", va="center")
+            ax.set_xticks([])
+            ax.set_title(titles[metric])
+        panel_values = [
+            float(value)
+            for condition in ("K1", "K2")
+            for value in samples[condition]
+        ]
+        set_panel_y_scale(ax, panel_values)
+        ax.set_ylabel("milliseconds")
+        ax.grid(axis="y", alpha=0.25)
+    fig.suptitle("sign_ms per mode pengujian")
+    add_figure_legend(
+        fig,
+        "Rentang sumbu-Y berbeda tiap panel; perhatikan angka skala. "
+        "Outlier bukan otomatis data salah.",
+    )
+    fig.tight_layout(rect=(0, 0.19, 1, 0.9))
+    fig.savefig(RESULTS / "sign_ms.png", dpi=150)
+    plt.close(fig)
+
+
+def create_admission_plot(distributions: dict[str, dict[str, pd.Series]]) -> None:
+    titles = {
+        "admission_ms_sequential": "Berurutan",
+        "admission_ms_concurrent_c1": "Konkuren C=1",
+        "admission_ms_concurrent_c5": "Konkuren C=5",
+        "admission_ms_concurrent_c10": "Konkuren C=10",
+    }
+    fig, axes = plt.subplots(
+        1, len(ADMISSION_METRICS), figsize=(17, 4), squeeze=False
+    )
+    for ax, metric in zip(axes[0], ADMISSION_METRICS):
+        samples = distributions[metric]
+        labels = [condition for condition in ("K1", "K2") if not samples[condition].empty]
+        if labels:
+            values = [samples[label].tolist() for label in labels]
+            counts = ", ".join(
+                f"{label} n={len(samples[label])}" for label in labels
+            )
+            ax.boxplot(values, tick_labels=labels)
+            ax.set_title(f"{titles[metric]}\n{counts}")
+        else:
+            ax.text(0.5, 0.5, "Tidak ada data", ha="center", va="center")
+            ax.set_xticks([])
+            ax.set_title(titles[metric])
+        panel_values = [
+            float(value)
+            for condition in ("K1", "K2")
+            for value in samples[condition]
+        ]
+        set_panel_y_scale(ax, panel_values)
+        ax.set_ylabel("milliseconds")
+        ax.grid(axis="y", alpha=0.25)
+    fig.suptitle("admission_ms per mode pengujian")
+    add_figure_legend(
+        fig,
+        "Rentang sumbu-Y berbeda tiap panel; perhatikan angka skala.",
+    )
+    fig.tight_layout(rect=(0, 0.19, 1, 0.9))
+    fig.savefig(RESULTS / "admission_ms.png", dpi=150)
+    plt.close(fig)
 
 
 def resource_plot(
@@ -210,7 +372,8 @@ def resource_plot(
         bbox_to_anchor=(0.5, 0.965),
         ncol=len(handles),
     )
-    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    add_figure_legend(fig)
+    fig.tight_layout(rect=(0, 0.18, 1, 0.9))
     fig.savefig(RESULTS / output_name, dpi=150)
     plt.close(fig)
 
@@ -268,6 +431,210 @@ def create_resource_plots(resources: pd.DataFrame) -> list[str]:
             )
             created.append(filename)
     return created
+
+
+def normalized_resource_level(value) -> str:
+    if pd.isna(value) or not str(value).strip():
+        return ""
+    try:
+        number = float(value)
+    except ValueError:
+        return str(value)
+    return str(int(number)) if number.is_integer() else str(number)
+
+
+def resource_values(
+    resources: pd.DataFrame,
+    test: str,
+    condition: str,
+    level: str,
+    component: str,
+    metric: str,
+) -> pd.Series:
+    selected = resources.loc[
+        (resources["test"] == test)
+        & (resources["condition"] == condition)
+        & (resources["level"].map(normalized_resource_level) == level)
+        & (resources["component"] == component),
+        metric,
+    ]
+    return pd.to_numeric(selected, errors="coerce").dropna()
+
+
+def mean_sd_text(values: pd.Series, digits: int = 2) -> str:
+    if values.empty:
+        return f"— (n={len(values)})"
+    deviation = float(values.std(ddof=1)) if len(values) > 1 else 0.0
+    return (
+        f"{values.mean():.{digits}f} ± {deviation:.{digits}f} "
+        f"(n={len(values)})"
+    )
+
+
+def resource_component_text(
+    resources: pd.DataFrame,
+    test: str,
+    condition: str,
+    level: str,
+    component: str,
+) -> str:
+    cpu = resource_values(
+        resources, test, condition, level, component, "cpu_seconds"
+    )
+    memory = resource_values(
+        resources, test, condition, level, component, "mem_peak_mib"
+    )
+    cpu_text = mean_sd_text(cpu, 5 if test == "concurrent-admission" else 2)
+    memory_text = mean_sd_text(memory, 2)
+    return f"{cpu_text} / {memory_text}"
+
+
+def configured_scrape_interval() -> int | None:
+    for path in (ROOT / "scripts/config.env", ROOT / "scripts/config.env.example"):
+        if not path.exists():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            match = re.match(r"\s*SCRAPE_INTERVAL_S\s*=\s*[\"']?(\d+)", line)
+            if match:
+                return int(match.group(1))
+    return None
+
+
+def resource_summary_markdown(resources: pd.DataFrame) -> list[str]:
+    if resources.empty:
+        return ["## Resource (CPU dan memori)", "", "Data `resources.csv` tidak tersedia.", ""]
+
+    lines = [
+        "## Resource (CPU dan memori)",
+        "",
+        "Nilai ditulis sebagai mean ± simpangan baku sampel. CPU adalah waktu CPU "
+        "akumulatif dalam detik; memori adalah puncak MiB selama window. `n` "
+        "menunjukkan jumlah window dengan data untuk metrik tersebut.",
+        "",
+        "### Performa Jenkins berurutan",
+        "",
+        "Setiap kondisi memiliki 20 window. `pod_total` mencakup seluruh container "
+        "di Pod agent; `node` adalah penggunaan seluruh node K3s selama window.",
+        "",
+        "| Kondisi | Buildah CPU / peak MiB | imgsign CPU / peak MiB | Total Pod agent CPU / peak MiB | Node CPU / peak MiB |",
+        "|---|---|---|---|---|",
+    ]
+    for condition in CONDITIONS:
+        cells = [
+            resource_component_text(
+                resources, "performance", condition, "", component
+            )
+            for component in ("buildah", "imgsign", "pod_total", "node")
+        ]
+        lines.append(f"| {condition} | " + " | ".join(cells) + " |")
+
+    lines.extend([
+        "",
+        "### Pipeline Jenkins konkuren",
+        "",
+        "`P` adalah jumlah pipeline yang dijalankan bersamaan; tiap kondisi dan P "
+        "terdiri dari lima putaran. Nilai container dan total Pod agent "
+        "merupakan agregat seluruh Pod agent dalam satu putaran, bukan rata-rata "
+        "per Pod.",
+        "",
+        "| P | Kondisi | Buildah CPU / peak MiB | imgsign CPU / peak MiB | Total Pod agent CPU / peak MiB | Node CPU / peak MiB |",
+        "|---:|---|---|---|---|---|",
+    ])
+    for level in ("3", "5"):
+        for condition in CONDITIONS:
+            cells = [
+                resource_component_text(
+                    resources, "concurrent-pipelines", condition, level, component
+                )
+                for component in ("buildah", "imgsign", "pod_total", "node")
+            ]
+            lines.append(
+                f"| {level} | {condition} | " + " | ".join(cells) + " |"
+            )
+
+    lines.extend([
+        "",
+        "### Concurrent admission",
+        "",
+        "`C` adalah jumlah request admission bersamaan. Verifier CPU sudah "
+        "dikurangi baseline idle dan dibagi jumlah request "
+        "yang tercatat; memori adalah puncak selama window putaran. Nilai node "
+        "mencakup seluruh node, bukan hanya verifier.",
+        "",
+        "| Kondisi | C | Verifier CPU per request (s) | Verifier peak MiB | Node CPU (s) | Node peak MiB |",
+        "|---|---:|---:|---:|---:|---:|",
+    ])
+    for condition in ("K1", "K2"):
+        for level in ("1", "5", "10"):
+            verifier_cpu = resource_values(
+                resources, "concurrent-admission", condition, level,
+                "verifier_per_request", "cpu_seconds",
+            )
+            verifier_memory = resource_values(
+                resources, "concurrent-admission", condition, level,
+                "verifier_per_request", "mem_peak_mib",
+            )
+            node_cpu = resource_values(
+                resources, "concurrent-admission", condition, level,
+                "node", "cpu_seconds",
+            )
+            node_memory = resource_values(
+                resources, "concurrent-admission", condition, level,
+                "node", "mem_peak_mib",
+            )
+            lines.append(
+                f"| {condition} | {level} | {mean_sd_text(verifier_cpu, 5)} | "
+                f"{mean_sd_text(verifier_memory)} | {mean_sd_text(node_cpu)} | "
+                f"{mean_sd_text(node_memory)} |"
+            )
+
+    warning_text = resources["warning"].fillna("").astype(str)
+    warning_rows = int(warning_text.str.strip().ne("").sum())
+    short_rows = int(
+        warning_text.str.contains("window shorter than 3 scrape intervals", regex=False).sum()
+    )
+    missing_node_cpu = int(
+        warning_text.str.contains("no node CPU samples in window", regex=False).sum()
+    )
+    scrape_interval = configured_scrape_interval()
+    if scrape_interval is None:
+        scrape_note = "Nilai `SCRAPE_INTERVAL_S` tidak ditemukan di config."
+    else:
+        scrape_note = (
+            f"Konfigurasi collector memakai `SCRAPE_INTERVAL_S={scrape_interval}` s; "
+            f"ambang tiga interval adalah {3 * scrape_interval} s."
+        )
+    lines.extend([
+        "",
+        "### Catatan interpretasi",
+        "",
+        f"- {warning_rows} dari {len(resources)} baris memiliki setidaknya satu warning. "
+        f"{scrape_note} Ada {short_rows} baris resource dengan window di bawah ambang "
+        f"dan {missing_node_cpu} baris tanpa sampel CPU node.",
+        "- Counter CPU yang belum ada di awal window membuat collector memakai "
+        "baseline nol; nilai CPU terkait dapat terhitung lebih rendah. Karena itu "
+        "warning bukan alasan untuk membuang seluruh baris—periksa per metrik dan "
+        "komponennya. Baris `imgsign` K0 tanpa data memang diharapkan karena K0 "
+        "tidak menjalankan container signer.",
+        "- Agregat concurrent pipeline adalah total konsumsi per putaran. Untuk "
+        "mendapatkan puncak memori rata-rata per Pod secara tepat, perlu query "
+        "Prometheus yang mempertahankan label Pod; membagi puncak agregat dengan P "
+        "hanya menghasilkan pendekatan.",
+        "- CPU dalam detik adalah konsumsi akumulatif selama window, bukan "
+        "persentase penggunaan CPU. Durasi window dapat berbeda, jadi bandingkan "
+        "nilai node dan total antar-kondisi dengan memperhatikan durasi serta "
+        "jumlah pipeline/request yang diselesaikan.",
+        "- Tabel menampilkan window mentah. K0/P=5 mencakup putaran 5 yang memiliki "
+        "build gagal; anomali dan estimasi terpisah dicatat di `anomalies.csv`.",
+        "",
+        "### Grafik resource",
+        "",
+        "- [Performa berurutan](resource-performance.png)",
+        "- [Pipeline konkuren](resource-concurrent-pipelines.png)",
+        "- [Admission konkuren](resource-concurrent-admission.png)",
+        "",
+    ])
+    return lines
 
 
 def main() -> None:
@@ -373,7 +740,10 @@ def main() -> None:
         if row["kind"] == "statistics":
             md.append(
                 "| {metric} | {condition} | {n} | {mean} | {std} | {median} | {p95} | {overhead_vs_k0_pct} | {k2_minus_k1} |".format(
-                    **{key: format_value(value) for key, value in row.items()}
+                    **{
+                        **{key: format_value(value) for key, value in row.items()},
+                        "metric": METRIC_LABELS.get(row["metric"], row["metric"]),
+                    }
                 )
             )
     md.extend([
@@ -388,7 +758,8 @@ def main() -> None:
     for row in rows:
         if row["kind"] == "mann_whitney":
             md.append(
-                f"| {row['metric']} | {row['condition']} | {format_value(row['u_statistic'])} | "
+                f"| {METRIC_LABELS.get(row['metric'], row['metric'])} | {row['condition']} | "
+                f"{format_value(row['u_statistic'])} | "
                 f"{format_value(row['p_value'])} | {row['significant_alpha_0_05']} |"
             )
     md.extend([
@@ -399,47 +770,48 @@ def main() -> None:
         "",
         "## Boxplot",
         "",
-        "Dibuat untuk pipeline_ms, sign_ms, dan admission_ms sebagai file PNG di direktori hasil yang dipilih.",
+        "Semua grafik menyertakan legenda untuk K0/K1/K2, P, C, dan n. Grafik "
+        "sign_ms memisahkan pengujian berurutan, konkuren P=3, dan konkuren P=5; "
+        "admission_ms memisahkan pengujian berurutan dan konkuren C=1, C=5, serta "
+        "C=10. Setiap panel memakai rentang sumbu-Y tersendiri, jadi perhatikan "
+        "angka skala saat membandingkan panel. Sampel admission konkuren adalah "
+        "rata-rata per putaran (n=3 per kondisi dan level C), sedangkan sampel "
+        "berurutan berasal dari run individual. "
+        "Pada P=3/P=5, build dalam putaran yang sama berjalan bersamaan sehingga "
+        "uji Mann–Whitney berbasis build bersifat eksploratif karena sampel dapat "
+        "berkorelasi.",
         "",
     ])
     (RESULTS / "summary.md").write_text("\n".join(md), encoding="utf-8")
 
-    for metric in ("pipeline_ms", "sign_ms", "admission_ms"):
+    for metric in ("pipeline_ms",):
         samples = distributions[metric]
         labels = [condition for condition in CONDITIONS if not samples[condition].empty]
         fig, ax = plt.subplots(figsize=(7, 4))
         if labels:
-            ax.boxplot([samples[label].tolist() for label in labels], tick_labels=labels)
+            tick_labels = [
+                f"{label}\nn={len(samples[label])}" for label in labels
+            ]
+            ax.boxplot(
+                [samples[label].tolist() for label in labels],
+                tick_labels=tick_labels,
+            )
         else:
             ax.text(0.5, 0.5, "Tidak ada data", ha="center", va="center")
             ax.set_xticks([])
         ax.set_title(metric)
         ax.set_ylabel("milliseconds")
         ax.grid(axis="y", alpha=0.25)
-        fig.tight_layout()
+        add_figure_legend(fig)
+        fig.tight_layout(rect=(0, 0.18, 1, 1))
         fig.savefig(RESULTS / f"{metric}.png", dpi=150)
         plt.close(fig)
 
-    resource_plots = create_resource_plots(resources)
-    if resource_plots:
-        warning_count = (
-            int(resources["warning"].fillna("").astype(bool).sum())
-            if "warning" in resources
-            else 0
-        )
-        with (RESULTS / "summary.md").open("a", encoding="utf-8") as file:
-            file.write(
-                "\n## Resource comparison\n\n"
-                "Bars show the mean across recorded windows; error bars show "
-                "sample standard deviation. CPU is accumulated CPU time "
-                "(verifier CPU is idle-adjusted and divided by request count); "
-                "memory is peak MiB. Missing measurements are labeled `no data`, "
-                "not treated as zero. Check `resources.csv` warning column "
-                f"before interpreting the charts ({warning_count} rows have warnings).\n\n"
-            )
-            for filename in resource_plots:
-                file.write(f"- [{filename}]({filename})\n")
-            file.write("")
+    create_sign_plot(distributions)
+    create_admission_plot(distributions)
+    create_resource_plots(resources)
+    with (RESULTS / "summary.md").open("a", encoding="utf-8") as file:
+        file.write("\n" + "\n".join(resource_summary_markdown(resources)))
 
     print(f"Ringkasan tersimpan: {summary_path} dan {RESULTS / 'summary.md'}")
 

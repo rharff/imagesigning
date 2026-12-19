@@ -26,6 +26,11 @@ SIGN_METRICS = (
     "sign_ms_concurrent_p3",
     "sign_ms_concurrent_p5",
 )
+PIPELINE_METRICS = (
+    "pipeline_ms_sequential",
+    "pipeline_round_ms_concurrent_p3",
+    "pipeline_round_ms_concurrent_p5",
+)
 ADMISSION_METRICS = (
     "admission_ms_sequential",
     "admission_ms_concurrent_c1",
@@ -33,6 +38,9 @@ ADMISSION_METRICS = (
     "admission_ms_concurrent_c10",
 )
 METRIC_LABELS = {
+    "pipeline_ms_sequential": "pipeline_ms (berurutan)",
+    "pipeline_round_ms_concurrent_p3": "durasi putaran pipeline (P=3)",
+    "pipeline_round_ms_concurrent_p5": "durasi putaran pipeline (P=5)",
     "sign_ms_sequential": "sign_ms (berurutan)",
     "sign_ms_concurrent_p3": "sign_ms (konkuren P=3)",
     "sign_ms_concurrent_p5": "sign_ms (konkuren P=5)",
@@ -42,7 +50,7 @@ METRIC_LABELS = {
     "admission_ms_concurrent_c10": "admission_ms (konkuren C=10)",
 }
 METRICS = (
-    "pipeline_ms",
+    *PIPELINE_METRICS,
     *SIGN_METRICS,
     *ADMISSION_METRICS,
     "apply_ms",
@@ -56,13 +64,57 @@ def read_csv(name: str) -> pd.DataFrame:
     return pd.read_csv(path)
 
 
-def metric_samples(metric: str, performance: pd.DataFrame, stages: pd.DataFrame,
-                   admission_rounds: pd.DataFrame) -> dict[str, pd.Series]:
+def metric_samples(
+    metric: str,
+    performance: pd.DataFrame,
+    stages: pd.DataFrame,
+    admission_rounds: pd.DataFrame,
+    pipeline_rounds: pd.DataFrame,
+    pipeline_failures: pd.DataFrame,
+) -> dict[str, pd.Series]:
     samples = {condition: pd.Series(dtype="float64") for condition in CONDITIONS}
-    if metric == "pipeline_ms" and not performance.empty:
+    if metric == "pipeline_ms_sequential" and not performance.empty:
         for condition in CONDITIONS:
             samples[condition] = pd.to_numeric(
-                performance.loc[performance.condition == condition, metric],
+                performance.loc[
+                    performance.condition == condition, "pipeline_ms"
+                ],
+                errors="coerce",
+            ).dropna()
+    elif metric in PIPELINE_METRICS[1:] and not pipeline_rounds.empty:
+        level = metric.rsplit("_p", maxsplit=1)[1]
+        round_rows = pipeline_rounds.loc[
+            (pipeline_rounds.test == "concurrent-pipelines")
+            & (pipeline_rounds.level.astype(str) == level)
+        ].copy()
+        for column in ("condition", "level", "round"):
+            round_rows[column] = round_rows[column].astype(str)
+        round_rows["duration_ms"] = (
+            pd.to_numeric(round_rows.end_ms, errors="coerce")
+            - pd.to_numeric(round_rows.start_ms, errors="coerce")
+        )
+        round_rows = round_rows.loc[round_rows.duration_ms > 0]
+        if not pipeline_failures.empty:
+            failed = pipeline_failures.loc[
+                (pipeline_failures.test == "concurrent-pipelines")
+                & (pipeline_failures.level.astype(str) == level)
+                & (pd.to_numeric(pipeline_failures.failed_builds, errors="coerce") > 0),
+                ["condition", "level", "round"],
+            ].copy()
+            for column in ("condition", "level", "round"):
+                failed[column] = failed[column].astype(str)
+            round_rows = round_rows.loc[
+                ~round_rows.set_index(
+                    ["condition", "level", "round"]
+                ).index.isin(
+                    failed.set_index(["condition", "level", "round"]).index
+                )
+            ]
+        for condition in CONDITIONS:
+            samples[condition] = pd.to_numeric(
+                round_rows.loc[
+                    round_rows.condition == condition, "duration_ms"
+                ],
                 errors="coerce",
             ).dropna()
     elif metric == "apply_ms" and not performance.empty:
@@ -186,6 +238,51 @@ def set_panel_y_scale(ax, values: list[float]) -> None:
         MaxNLocator(nbins=5, steps=[1, 2, 2.5, 5, 10])
     )
     ax.tick_params(axis="y", labelleft=True, labelsize=8)
+
+
+def create_pipeline_plot(
+    distributions: dict[str, dict[str, pd.Series]],
+) -> None:
+    titles = {
+        "pipeline_ms_sequential": ("Berurutan", "build"),
+        "pipeline_round_ms_concurrent_p3": ("Konkuren P=3", "putaran"),
+        "pipeline_round_ms_concurrent_p5": ("Konkuren P=5", "putaran"),
+    }
+    fig, axes = plt.subplots(
+        1, len(PIPELINE_METRICS), figsize=(14, 4), squeeze=False
+    )
+    for ax, metric in zip(axes[0], PIPELINE_METRICS):
+        samples = distributions[metric]
+        labels = [condition for condition in CONDITIONS if not samples[condition].empty]
+        if labels:
+            values = [samples[label].div(1000).tolist() for label in labels]
+            counts = ", ".join(
+                f"{label} n={len(samples[label])}" for label in labels
+            )
+            ax.boxplot(values, tick_labels=labels)
+            ax.set_title(f"{titles[metric][0]}\n{counts} {titles[metric][1]}")
+        else:
+            ax.text(0.5, 0.5, "Tidak ada data", ha="center", va="center")
+            ax.set_xticks([])
+            ax.set_title(titles[metric][0])
+        panel_values = [
+            float(value) / 1000
+            for condition in CONDITIONS
+            for value in samples[condition]
+        ]
+        set_panel_y_scale(ax, panel_values)
+        ax.set_ylabel("seconds")
+        ax.grid(axis="y", alpha=0.25)
+    fig.suptitle("Durasi pipeline per mode pengujian")
+    add_figure_legend(
+        fig,
+        "Sumbu Y dalam detik. Panel berurutan menunjukkan durasi satu build; "
+        "panel konkuren menunjukkan durasi satu putaran penuh. Putaran gagal "
+        "tidak dihitung.",
+    )
+    fig.tight_layout(rect=(0, 0.19, 1, 0.9))
+    fig.savefig(RESULTS / "pipeline_ms.png", dpi=150)
+    plt.close(fig)
 
 
 def create_sign_plot(distributions: dict[str, dict[str, pd.Series]]) -> None:
@@ -652,13 +749,22 @@ def main() -> None:
     performance = read_csv("performance.csv")
     stages = read_csv("stages.csv")
     sizes = read_csv("size.csv")
+    pipeline_rounds = read_csv("windows.csv")
+    pipeline_failures = read_csv("pipeline-failures.csv")
     admission_rounds = read_csv("admission-rounds.csv")
     resources = read_csv("resources.csv")
 
     rows: list[dict] = []
     distributions: dict[str, dict[str, pd.Series]] = {}
     for metric in METRICS:
-        samples = metric_samples(metric, performance, stages, admission_rounds)
+        samples = metric_samples(
+            metric,
+            performance,
+            stages,
+            admission_rounds,
+            pipeline_rounds,
+            pipeline_failures,
+        )
         distributions[metric] = samples
         means = {
             condition: float(values.mean()) if not values.empty else float("nan")
@@ -771,7 +877,14 @@ def main() -> None:
         "## Boxplot",
         "",
         "Semua grafik menyertakan legenda untuk K0/K1/K2, P, C, dan n. Grafik "
-        "sign_ms memisahkan pengujian berurutan, konkuren P=3, dan konkuren P=5; "
+        "pipeline_ms memisahkan build berurutan dan putaran konkuren P=3/P=5. "
+        "Durasi putaran konkuren adalah waktu keseluruhan dari mulai sampai "
+        "seluruh build pada putaran selesai, bukan latensi satu build; putaran "
+        "dengan build gagal tidak dihitung. Nilai n pada panel konkuren adalah "
+        "jumlah putaran valid. Grafik pipeline ditampilkan dalam detik, "
+        "sementara statistik ringkasan menggunakan milidetik. Grafik sign_ms "
+        "memisahkan pengujian berurutan, "
+        "konkuren P=3, dan konkuren P=5; "
         "admission_ms memisahkan pengujian berurutan dan konkuren C=1, C=5, serta "
         "C=10. Setiap panel memakai rentang sumbu-Y tersendiri, jadi perhatikan "
         "angka skala saat membandingkan panel. Sampel admission konkuren adalah "
@@ -784,29 +897,7 @@ def main() -> None:
     ])
     (RESULTS / "summary.md").write_text("\n".join(md), encoding="utf-8")
 
-    for metric in ("pipeline_ms",):
-        samples = distributions[metric]
-        labels = [condition for condition in CONDITIONS if not samples[condition].empty]
-        fig, ax = plt.subplots(figsize=(7, 4))
-        if labels:
-            tick_labels = [
-                f"{label}\nn={len(samples[label])}" for label in labels
-            ]
-            ax.boxplot(
-                [samples[label].tolist() for label in labels],
-                tick_labels=tick_labels,
-            )
-        else:
-            ax.text(0.5, 0.5, "Tidak ada data", ha="center", va="center")
-            ax.set_xticks([])
-        ax.set_title(metric)
-        ax.set_ylabel("milliseconds")
-        ax.grid(axis="y", alpha=0.25)
-        add_figure_legend(fig)
-        fig.tight_layout(rect=(0, 0.18, 1, 1))
-        fig.savefig(RESULTS / f"{metric}.png", dpi=150)
-        plt.close(fig)
-
+    create_pipeline_plot(distributions)
     create_sign_plot(distributions)
     create_admission_plot(distributions)
     create_resource_plots(resources)

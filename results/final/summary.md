@@ -7,9 +7,15 @@ Overhead dihitung sebagai `(mean_K - mean_K0) / mean_K0 * 100%`; selisih K1 vs K
 
 | Metrik | Kondisi | n | Rata-rata | SD | Median | p95 | Overhead vs K0 (%) | K2 - K1 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| pipeline_ms | K0 | 20 | 102607.7500 | 7597.7894 | 102560.5000 | 113688.9500 |  | 263.8000 |
-| pipeline_ms | K1 | 20 | 116180.5500 | 8317.3543 | 114481.5000 | 130653.1500 | 13.2279 | 263.8000 |
-| pipeline_ms | K2 | 20 | 116444.3500 | 10733.4843 | 114763.5000 | 129802.4000 | 13.4849 | 263.8000 |
+| pipeline_ms (berurutan) | K0 | 20 | 102607.7500 | 7597.7894 | 102560.5000 | 113688.9500 |  | 263.8000 |
+| pipeline_ms (berurutan) | K1 | 20 | 116180.5500 | 8317.3543 | 114481.5000 | 130653.1500 | 13.2279 | 263.8000 |
+| pipeline_ms (berurutan) | K2 | 20 | 116444.3500 | 10733.4843 | 114763.5000 | 129802.4000 | 13.4849 | 263.8000 |
+| durasi putaran pipeline (P=3) | K0 | 5 | 261590.0000 | 16490.2482 | 262766.0000 | 280995.2000 |  | -86332.6000 |
+| durasi putaran pipeline (P=3) | K1 | 5 | 323696.2000 | 171705.2353 | 253749.0000 | 557193.2000 | 23.7418 | -86332.6000 |
+| durasi putaran pipeline (P=3) | K2 | 5 | 237363.6000 | 14531.2670 | 235522.0000 | 255212.2000 | -9.2612 | -86332.6000 |
+| durasi putaran pipeline (P=5) | K0 | 4 | 375581.2500 | 28733.5758 | 377046.0000 | 401067.1000 |  | -156703.2000 |
+| durasi putaran pipeline (P=5) | K1 | 5 | 519253.2000 | 287228.8412 | 404656.0000 | 911382.8000 | 38.2532 | -156703.2000 |
+| durasi putaran pipeline (P=5) | K2 | 5 | 362550.0000 | 22865.2615 | 360252.0000 | 384218.8000 | -3.4696 | -156703.2000 |
 | sign_ms (berurutan) | K0 | 0 |  |  |  |  |  | 80.9000 |
 | sign_ms (berurutan) | K1 | 20 | 10571.1500 | 146.9229 | 10535.0000 | 10597.3500 |  | 80.9000 |
 | sign_ms (berurutan) | K2 | 20 | 10652.0500 | 498.2826 | 10534.0000 | 10687.5000 |  | 80.9000 |
@@ -41,9 +47,15 @@ Uji dua sisi dengan alpha 0.05. Baris dengan p-value kosong tidak memiliki sampe
 
 | Metrik | Perbandingan | U | p-value | Signifikan |
 |---|---|---:|---:|---|
-| pipeline_ms | K0_vs_K1 | 34.0000 | 0.0000 | yes |
-| pipeline_ms | K0_vs_K2 | 35.0000 | 0.0000 | yes |
-| pipeline_ms | K1_vs_K2 | 202.0000 | 0.9676 | no |
+| pipeline_ms (berurutan) | K0_vs_K1 | 34.0000 | 0.0000 | yes |
+| pipeline_ms (berurutan) | K0_vs_K2 | 35.0000 | 0.0000 | yes |
+| pipeline_ms (berurutan) | K1_vs_K2 | 202.0000 | 0.9676 | no |
+| durasi putaran pipeline (P=3) | K0_vs_K1 | 14.0000 | 0.8413 | no |
+| durasi putaran pipeline (P=3) | K0_vs_K2 | 22.0000 | 0.0556 | no |
+| durasi putaran pipeline (P=3) | K1_vs_K2 | 19.0000 | 0.2222 | no |
+| durasi putaran pipeline (P=5) | K0_vs_K1 | 4.0000 | 0.1905 | no |
+| durasi putaran pipeline (P=5) | K0_vs_K2 | 12.0000 | 0.7302 | no |
+| durasi putaran pipeline (P=5) | K1_vs_K2 | 19.0000 | 0.2222 | no |
 | sign_ms (berurutan) | K0_vs_K1 |  |  |  |
 | sign_ms (berurutan) | K0_vs_K2 |  |  |  |
 | sign_ms (berurutan) | K1_vs_K2 | 187.5000 | 0.7451 | no |
@@ -75,7 +87,7 @@ Rasio rata-rata total artifact bytes K2/K1: 4.6963.
 
 ## Boxplot
 
-Semua grafik menyertakan legenda untuk K0/K1/K2, P, C, dan n. Grafik sign_ms memisahkan pengujian berurutan, konkuren P=3, dan konkuren P=5; admission_ms memisahkan pengujian berurutan dan konkuren C=1, C=5, serta C=10. Setiap panel memakai rentang sumbu-Y tersendiri, jadi perhatikan angka skala saat membandingkan panel. Sampel admission konkuren adalah rata-rata per putaran (n=3 per kondisi dan level C), sedangkan sampel berurutan berasal dari run individual. Pada P=3/P=5, build dalam putaran yang sama berjalan bersamaan sehingga uji Mann–Whitney berbasis build bersifat eksploratif karena sampel dapat berkorelasi.
+Semua grafik menyertakan legenda untuk K0/K1/K2, P, C, dan n. Grafik pipeline_ms memisahkan build berurutan dan putaran konkuren P=3/P=5. Durasi putaran konkuren adalah waktu keseluruhan dari mulai sampai seluruh build pada putaran selesai, bukan latensi satu build; putaran dengan build gagal tidak dihitung. Nilai n pada panel konkuren adalah jumlah putaran valid. Grafik pipeline ditampilkan dalam detik, sementara statistik ringkasan menggunakan milidetik. Grafik sign_ms memisahkan pengujian berurutan, konkuren P=3, dan konkuren P=5; admission_ms memisahkan pengujian berurutan dan konkuren C=1, C=5, serta C=10. Setiap panel memakai rentang sumbu-Y tersendiri, jadi perhatikan angka skala saat membandingkan panel. Sampel admission konkuren adalah rata-rata per putaran (n=3 per kondisi dan level C), sedangkan sampel berurutan berasal dari run individual. Pada P=3/P=5, build dalam putaran yang sama berjalan bersamaan sehingga uji Mann–Whitney berbasis build bersifat eksploratif karena sampel dapat berkorelasi.
 
 ## Resource (CPU dan memori)
 

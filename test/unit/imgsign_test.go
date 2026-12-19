@@ -222,6 +222,47 @@ func TestCopySignatureCreatesDigestMismatchOnDestination(t *testing.T) {
 	}
 }
 
+func TestVerifyDetailPreservesOversizedCandidateMetricAndDecision(t *testing.T) {
+	key, err := keys.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := keys.SavePair(dir, key); err != nil {
+		t.Fatal(err)
+	}
+
+	digest := "sha256:" + repeat("4", 64)
+	repo := "ghcr.io/acme/app"
+	p, err := payload.New(repo, digest, 1, keys.ECDSA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append(raw, []byte(repeat(" ", 4097-len(raw)))...)
+
+	s := &memoryStore{
+		digest: digest,
+		repo:   repo,
+		candidates: []store.Candidate{{
+			Payload: raw, SigB64: signPayload(t, key, raw), Algorithm: keys.ECDSA,
+		}},
+	}
+	report, detailErr := verifier.VerifyDetail(context.Background(), s, key.PublicKey(), keys.ECDSA, "ref", dir+"/pub.pem", "")
+	if verifier.Code(detailErr) != verifier.BadSignature || report.Code != verifier.BadSignature {
+		t.Fatalf("oversized candidate decision: error=%v report=%+v", detailErr, report)
+	}
+	if len(report.Candidates) != 1 || !report.Candidates[0].SignatureValid {
+		t.Fatalf("detail metric should report the candidate's cryptographic signature as valid: %+v", report.Candidates)
+	}
+	if err := verifier.Verify(context.Background(), s, key.PublicKey(), keys.ECDSA, "ref"); verifier.Code(err) != verifier.Code(detailErr) {
+		t.Fatalf("detailed and standard verification disagree: detail=%v standard=%v", detailErr, err)
+	}
+}
+
 func TestVerifyDetailArtifactByteFields(t *testing.T) {
 	key, err := keys.Generate()
 	if err != nil {

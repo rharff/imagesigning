@@ -7,6 +7,7 @@ if [[ "${1:-}" == "--help" ]]; then
 Usage: scripts/run-performance.sh
 
 Menjalankan job Jenkins K0/K1/K2 berurutan sebanyak PERFORMANCE_ITERATIONS.
+Urutan kondisi diseimbangkan antar-iterasi.
 Menyimpan performance.csv, stages.csv, dan size.csv di results/.
 HELP
   exit 0
@@ -41,8 +42,11 @@ condition_job() {
   esac
 }
 
+conditions=(K0 K1 K2)
 for ((iteration = 1; iteration <= PERFORMANCE_ITERATIONS; iteration++)); do
-  for condition in K0 K1 K2; do
+  condition_offset=$(((iteration - 1) % ${#conditions[@]}))
+  for ((condition_index = 0; condition_index < ${#conditions[@]}; condition_index++)); do
+    condition="${conditions[$(((condition_index + condition_offset) % ${#conditions[@]}))]}"
     pattern="\"$iteration\",\"$condition\","
     if csv_has "$performance_file" "$pattern"; then
       continue

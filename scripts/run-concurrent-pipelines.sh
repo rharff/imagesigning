@@ -9,6 +9,7 @@ Usage: scripts/run-concurrent-pipelines.sh
 Untuk tiap PIPELINE_LEVELS dan kondisi K0/K1/K2, memicu sejumlah build
 Jenkins serentak selama PIPELINE_ROUNDS putaran. Hasil ditambahkan ke
 results/stages.csv, results/windows.csv, dan results/pipeline-failures.csv.
+Urutan kondisi dan level diseimbangkan antar-putaran.
 HELP
   exit 0
 fi
@@ -38,18 +39,30 @@ condition_job() {
   esac
 }
 
-for level in $PIPELINE_LEVELS; do
+read -r -a levels <<< "$PIPELINE_LEVELS"
+conditions=(K0 K1 K2)
+[[ ${#levels[@]} -gt 0 ]] || die "PIPELINE_LEVELS tidak boleh kosong"
+for level in "${levels[@]}"; do
   [[ "$level" =~ ^[1-9][0-9]*$ ]] || die "PIPELINE_LEVELS memuat nilai tidak valid: $level"
-  for condition in K0 K1 K2; do
-    job_url="$(jenkins_job_url "$(condition_job "$condition")")"
-    job_json="$(curl -fsS -u "$JENKINS_USER:$JENKINS_TOKEN" \
-      "${job_url}/api/json?tree=concurrentBuild")" ||
-      die "Gagal memeriksa konfigurasi Jenkins job $condition"
-    if [[ "$(jq -r '.concurrentBuild // false' <<<"$job_json")" != true ]]; then
-      die "Jenkins job $condition tidak mengizinkan build paralel; eksperimen level=$level tidak valid"
-    fi
+done
+for condition in "${conditions[@]}"; do
+  job_url="$(jenkins_job_url "$(condition_job "$condition")")"
+  job_json="$(curl -fsS -u "$JENKINS_USER:$JENKINS_TOKEN" \
+    "${job_url}/api/json?tree=concurrentBuild")" ||
+    die "Gagal memeriksa konfigurasi Jenkins job $condition"
+  if [[ "$(jq -r '.concurrentBuild // false' <<<"$job_json")" != true ]]; then
+    die "Jenkins job $condition tidak mengizinkan build paralel"
+  fi
+done
 
-    for ((round = 1; round <= PIPELINE_ROUNDS; round++)); do
+for ((round = 1; round <= PIPELINE_ROUNDS; round++)); do
+  level_offset=$(((round - 1) % ${#levels[@]}))
+  for ((level_index = 0; level_index < ${#levels[@]}; level_index++)); do
+    level="${levels[$(((level_index + level_offset) % ${#levels[@]}))]}"
+    condition_offset=$(((round - 1 + level_index) % ${#conditions[@]}))
+    for ((condition_index = 0; condition_index < ${#conditions[@]}; condition_index++)); do
+      condition="${conditions[$(((condition_index + condition_offset) % ${#conditions[@]}))]}"
+      job_url="$(jenkins_job_url "$(condition_job "$condition")")"
       window_pattern="\"concurrent-pipelines\",\"$condition\",\"$level\",\"$round\","
       if csv_has "$windows_file" "$window_pattern"; then
         continue

@@ -55,6 +55,7 @@ METRICS = (
     *ADMISSION_METRICS,
     "apply_ms",
 )
+PLOT_COLORS = {"K0": "#6b7280", "K1": "#2563eb", "K2": "#d97706"}
 
 
 def read_csv(name: str) -> pd.DataFrame:
@@ -227,6 +228,120 @@ def add_figure_legend(fig, note: str | None = None) -> None:
         fig.text(0.5, 0.006, note, ha="center", fontsize=7.5)
 
 
+def save_plot(fig, plot_type: str, metric: str, filename: str) -> Path:
+    path = RESULTS / "plots" / plot_type / metric / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=150)
+    return path
+
+
+def style_boxplot(boxplot, colors: list[str]) -> None:
+    for box, color in zip(boxplot["boxes"], colors):
+        box.set_facecolor(color)
+        box.set_alpha(0.18)
+    for median, color in zip(boxplot["medians"], colors):
+        median.set_color(color)
+        median.set_linewidth(1.5)
+
+
+def swarm_x_positions(ax, center: float, values: list[float]) -> list[float]:
+    if not values:
+        return []
+
+    reference_y = float(values[0])
+    center_px = ax.transData.transform((center, reference_y))[0]
+    edge_px = ax.transData.transform((center + 0.34, reference_y))[0]
+    max_width_px = abs(edge_px - center_px)
+    min_distance_px = 7.0
+    step_count = max(1, int(max_width_px // min_distance_px))
+    candidate_offsets = [0.0]
+    for step in range(1, step_count + 1):
+        candidate_offsets.extend(
+            (step * min_distance_px, -step * min_distance_px)
+        )
+
+    y_pixels = [
+        ax.transData.transform((center, float(value)))[1] for value in values
+    ]
+    order = sorted(range(len(values)), key=lambda index: (y_pixels[index], index))
+    placed: list[tuple[float, float]] = []
+    x_pixels = [center_px] * len(values)
+
+    for index in order:
+        y_pixel = y_pixels[index]
+        nearby = [
+            (x_pixel, y_other)
+            for x_pixel, y_other in placed
+            if abs(y_pixel - y_other) < min_distance_px
+        ]
+        candidates = [center_px + offset for offset in candidate_offsets]
+        available = [
+            candidate
+            for candidate in candidates
+            if all(
+                math.hypot(candidate - x_other, y_pixel - y_other)
+                >= min_distance_px
+                for x_other, y_other in nearby
+            )
+        ]
+        if available:
+            selected = min(available, key=lambda x_pixel: abs(x_pixel - center_px))
+        else:
+            selected = max(
+                candidates,
+                key=lambda candidate: min(
+                    (
+                        math.hypot(candidate - x_other, y_pixel - y_other)
+                        for x_other, y_other in nearby
+                    ),
+                    default=float("inf"),
+                ),
+            )
+        x_pixels[index] = selected
+        placed.append((selected, y_pixel))
+
+    return [
+        ax.transData.inverted().transform((x_pixel, y_pixels[index]))[0]
+        for index, x_pixel in enumerate(x_pixels)
+    ]
+
+
+def add_swarm_points(
+    ax,
+    groups: list[list[float]],
+    colors: list[str],
+    positions: list[float] | None = None,
+) -> None:
+    if positions is None:
+        positions = [float(index) for index in range(1, len(groups) + 1)]
+    for position, values, color in zip(positions, groups, colors):
+        if values:
+            ax.scatter(
+                swarm_x_positions(ax, position, values),
+                values,
+                s=18,
+                color=color,
+                edgecolors="white",
+                linewidths=0.3,
+                alpha=0.85,
+                zorder=3,
+            )
+
+
+def add_condition_legend(fig, conditions: tuple[str, ...]) -> None:
+    handles = [
+        plt.Rectangle((0, 0), 1, 1, color=PLOT_COLORS[condition], label=condition)
+        for condition in conditions
+    ]
+    fig.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.92),
+        ncol=len(handles),
+        fontsize=8,
+    )
+
+
 def set_panel_y_scale(ax, values: list[float]) -> None:
     if not values:
         return
@@ -259,9 +374,18 @@ def create_pipeline_plot(
             counts = ", ".join(
                 f"{label} n={len(samples[label])}" for label in labels
             )
-            ax.boxplot(values, tick_labels=labels)
+            boxplot = ax.boxplot(
+                values,
+                tick_labels=labels,
+                patch_artist=True,
+                showfliers=False,
+            )
+            colors = [PLOT_COLORS[label] for label in labels]
+            style_boxplot(boxplot, colors)
             ax.set_title(f"{titles[metric][0]}\n{counts} {titles[metric][1]}")
         else:
+            values = []
+            colors = []
             ax.text(0.5, 0.5, "Tidak ada data", ha="center", va="center")
             ax.set_xticks([])
             ax.set_title(titles[metric][0])
@@ -271,6 +395,8 @@ def create_pipeline_plot(
             for value in samples[condition]
         ]
         set_panel_y_scale(ax, panel_values)
+        if values:
+            add_swarm_points(ax, values, colors)
         ax.set_ylabel("seconds")
         ax.grid(axis="y", alpha=0.25)
     fig.suptitle("Durasi pipeline per mode pengujian")
@@ -280,8 +406,14 @@ def create_pipeline_plot(
         "panel konkuren menunjukkan durasi satu putaran penuh. Putaran gagal "
         "tidak dihitung.",
     )
-    fig.tight_layout(rect=(0, 0.19, 1, 0.9))
-    fig.savefig(RESULTS / "pipeline_ms.png", dpi=150)
+    add_condition_legend(fig, CONDITIONS)
+    fig.tight_layout(rect=(0, 0.19, 1, 0.86))
+    save_plot(
+        fig,
+        "boxplot-swarm",
+        "pipeline_ms",
+        "boxplot-swarm.png",
+    )
     plt.close(fig)
 
 
@@ -302,9 +434,18 @@ def create_sign_plot(distributions: dict[str, dict[str, pd.Series]]) -> None:
             counts = ", ".join(
                 f"{label} n={len(samples[label])}" for label in labels
             )
-            ax.boxplot(values, tick_labels=labels)
+            boxplot = ax.boxplot(
+                values,
+                tick_labels=labels,
+                patch_artist=True,
+                showfliers=False,
+            )
+            colors = [PLOT_COLORS[label] for label in labels]
+            style_boxplot(boxplot, colors)
             ax.set_title(f"{titles[metric]}\n{counts}")
         else:
+            values = []
+            colors = []
             ax.text(0.5, 0.5, "Tidak ada data", ha="center", va="center")
             ax.set_xticks([])
             ax.set_title(titles[metric])
@@ -314,6 +455,8 @@ def create_sign_plot(distributions: dict[str, dict[str, pd.Series]]) -> None:
             for value in samples[condition]
         ]
         set_panel_y_scale(ax, panel_values)
+        if values:
+            add_swarm_points(ax, values, colors)
         ax.set_ylabel("milliseconds")
         ax.grid(axis="y", alpha=0.25)
     fig.suptitle("sign_ms per mode pengujian")
@@ -322,8 +465,14 @@ def create_sign_plot(distributions: dict[str, dict[str, pd.Series]]) -> None:
         "Rentang sumbu-Y berbeda tiap panel; perhatikan angka skala. "
         "Outlier bukan otomatis data salah.",
     )
-    fig.tight_layout(rect=(0, 0.19, 1, 0.9))
-    fig.savefig(RESULTS / "sign_ms.png", dpi=150)
+    add_condition_legend(fig, ("K1", "K2"))
+    fig.tight_layout(rect=(0, 0.19, 1, 0.86))
+    save_plot(
+        fig,
+        "boxplot-swarm",
+        "sign_ms",
+        "boxplot-swarm.png",
+    )
     plt.close(fig)
 
 
@@ -345,9 +494,18 @@ def create_admission_plot(distributions: dict[str, dict[str, pd.Series]]) -> Non
             counts = ", ".join(
                 f"{label} n={len(samples[label])}" for label in labels
             )
-            ax.boxplot(values, tick_labels=labels)
+            boxplot = ax.boxplot(
+                values,
+                tick_labels=labels,
+                patch_artist=True,
+                showfliers=False,
+            )
+            colors = [PLOT_COLORS[label] for label in labels]
+            style_boxplot(boxplot, colors)
             ax.set_title(f"{titles[metric]}\n{counts}")
         else:
+            values = []
+            colors = []
             ax.text(0.5, 0.5, "Tidak ada data", ha="center", va="center")
             ax.set_xticks([])
             ax.set_title(titles[metric])
@@ -357,6 +515,8 @@ def create_admission_plot(distributions: dict[str, dict[str, pd.Series]]) -> Non
             for value in samples[condition]
         ]
         set_panel_y_scale(ax, panel_values)
+        if values:
+            add_swarm_points(ax, values, colors)
         ax.set_ylabel("milliseconds")
         ax.grid(axis="y", alpha=0.25)
     fig.suptitle("admission_ms per mode pengujian")
@@ -364,8 +524,14 @@ def create_admission_plot(distributions: dict[str, dict[str, pd.Series]]) -> Non
         fig,
         "Rentang sumbu-Y berbeda tiap panel; perhatikan angka skala.",
     )
-    fig.tight_layout(rect=(0, 0.19, 1, 0.9))
-    fig.savefig(RESULTS / "admission_ms.png", dpi=150)
+    add_condition_legend(fig, ("K1", "K2"))
+    fig.tight_layout(rect=(0, 0.19, 1, 0.86))
+    save_plot(
+        fig,
+        "boxplot-swarm",
+        "admission_ms",
+        "boxplot-swarm.png",
+    )
     plt.close(fig)
 
 
@@ -379,15 +545,6 @@ def resource_plot(
 ) -> None:
     if resources.empty:
         return
-
-    def normalized_level(value) -> str:
-        if pd.isna(value) or not str(value).strip():
-            return ""
-        try:
-            number = float(value)
-        except ValueError:
-            return str(value)
-        return str(int(number)) if number.is_integer() else str(number)
 
     cpu_ylabel = (
         "CPU per request (seconds)"
@@ -404,8 +561,6 @@ def resource_plot(
         figsize=(5 * len(components), 8),
         squeeze=False,
     )
-    colors = {"K0": "#6b7280", "K1": "#2563eb", "K2": "#d97706"}
-
     for row_index, (metric, ylabel) in enumerate(metrics):
         for column_index, component in enumerate(components):
             ax = axes[row_index][column_index]
@@ -413,52 +568,64 @@ def resource_plot(
                 (resources["test"] == test)
                 & (resources["component"] == component)
             ]
-            means: list[float] = []
-            deviations: list[float] = []
             labels: list[str] = []
-            available: list[bool] = []
             category_colors: list[str] = []
+            group_values: list[list[float]] = []
 
             for condition, level, category_label in categories:
                 selected = component_rows.loc[
                     (component_rows["condition"] == condition)
-                    & (component_rows["level"].map(normalized_level) == level)
+                    & (
+                        component_rows["level"].map(normalized_resource_level)
+                        == level
+                    )
                 ]
                 values = pd.to_numeric(selected[metric], errors="coerce").dropna()
-                has_values = not values.empty
-                available.append(has_values)
-                means.append(float(values.mean()) if has_values else 0.0)
-                deviations.append(
-                    float(values.std(ddof=1))
-                    if len(values) > 1
-                    else 0.0
-                )
+                group_values.append(values.astype(float).tolist())
                 sample_label = f"{category_label}\nn={len(values)}"
-                if not has_values:
+                if values.empty:
                     sample_label += "\nno data"
                 labels.append(sample_label)
-                category_colors.append(colors.get(condition, "#6b7280"))
+                category_colors.append(PLOT_COLORS.get(condition, "#6b7280"))
 
-            positions = list(range(len(categories)))
-            for index, has_values in enumerate(available):
-                if has_values:
-                    ax.bar(
-                        positions[index],
-                        means[index],
-                        yerr=deviations[index],
-                        capsize=3,
-                        color=category_colors[index],
-                        width=0.72,
-                    )
-
-            ax.set_xticks(positions, labels, rotation=35, ha="right")
+            available_indices = [
+                index
+                for index, values in enumerate(group_values)
+                if values
+            ]
+            available_groups = [group_values[index] for index in available_indices]
+            available_colors = [
+                category_colors[index] for index in available_indices
+            ]
+            positions = [float(index + 1) for index in available_indices]
+            if available_groups:
+                boxplot = ax.boxplot(
+                    available_groups,
+                    positions=positions,
+                    tick_labels=[labels[index] for index in available_indices],
+                    patch_artist=True,
+                    showfliers=False,
+                )
+                style_boxplot(boxplot, available_colors)
+                ax.margins(y=0.08)
+                add_swarm_points(
+                    ax, available_groups, available_colors, positions
+                )
+            ax.set_xticks(
+                [index + 1 for index in range(len(categories))],
+                labels,
+                rotation=35,
+                ha="right",
+            )
             ax.set_ylabel(ylabel)
             ax.set_title(component)
             ax.grid(axis="y", alpha=0.25)
             ax.set_axisbelow(True)
 
     handles = [
-        plt.Rectangle((0, 0), 1, 1, color=colors[condition], label=condition)
+        plt.Rectangle(
+            (0, 0), 1, 1, color=PLOT_COLORS[condition], label=condition
+        )
         for condition in ("K0", "K1", "K2")
         if any(category[0] == condition for category in categories)
     ]
@@ -471,7 +638,12 @@ def resource_plot(
     )
     add_figure_legend(fig)
     fig.tight_layout(rect=(0, 0.18, 1, 0.9))
-    fig.savefig(RESULTS / output_name, dpi=150)
+    save_plot(
+        fig,
+        "boxplot-swarm",
+        Path(output_name).stem,
+        "boxplot-swarm.png",
+    )
     plt.close(fig)
 
 
@@ -597,7 +769,9 @@ def configured_scrape_interval() -> int | None:
     return None
 
 
-def resource_summary_markdown(resources: pd.DataFrame) -> list[str]:
+def resource_summary_markdown(
+    resources: pd.DataFrame, pipeline_failures: pd.DataFrame
+) -> list[str]:
     if resources.empty:
         return ["## Resource (CPU dan memori)", "", "Data `resources.csv` tidak tersedia.", ""]
 
@@ -610,8 +784,8 @@ def resource_summary_markdown(resources: pd.DataFrame) -> list[str]:
         "",
         "### Performa Jenkins berurutan",
         "",
-        "Setiap kondisi memiliki 20 window. `pod_total` mencakup seluruh container "
-        "di Pod agent; `node` adalah penggunaan seluruh node K3s selama window.",
+        "`pod_total` mencakup seluruh container di Pod agent; `node` adalah "
+        "penggunaan seluruh node K3s selama window.",
         "",
         "| Kondisi | Buildah CPU / peak MiB | imgsign CPU / peak MiB | Total Pod agent CPU / peak MiB | Node CPU / peak MiB |",
         "|---|---|---|---|---|",
@@ -629,10 +803,9 @@ def resource_summary_markdown(resources: pd.DataFrame) -> list[str]:
         "",
         "### Pipeline Jenkins konkuren",
         "",
-        "`P` adalah jumlah pipeline yang dijalankan bersamaan; tiap kondisi dan P "
-        "terdiri dari lima putaran. Nilai container dan total Pod agent "
-        "merupakan agregat seluruh Pod agent dalam satu putaran, bukan rata-rata "
-        "per Pod.",
+        "`P` adalah jumlah pipeline yang dijalankan bersamaan. Nilai container "
+        "dan total Pod agent merupakan agregat seluruh Pod agent dalam satu "
+        "putaran, bukan rata-rata per Pod.",
         "",
         "| P | Kondisi | Buildah CPU / peak MiB | imgsign CPU / peak MiB | Total Pod agent CPU / peak MiB | Node CPU / peak MiB |",
         "|---:|---|---|---|---|---|",
@@ -701,6 +874,27 @@ def resource_summary_markdown(resources: pd.DataFrame) -> list[str]:
             f"Konfigurasi collector memakai `SCRAPE_INTERVAL_S={scrape_interval}` s; "
             f"ambang tiga interval adalah {3 * scrape_interval} s."
         )
+    failed_rounds = pd.DataFrame()
+    if not pipeline_failures.empty:
+        failed_rounds = pipeline_failures.loc[
+            (pipeline_failures.test == "concurrent-pipelines")
+            & (pd.to_numeric(pipeline_failures.failed_builds, errors="coerce") > 0)
+        ]
+    if failed_rounds.empty:
+        failed_round_note = (
+            "- Tidak ada putaran pipeline konkuren dengan build gagal yang tercatat."
+        )
+    else:
+        failed_round_labels = [
+            f"{row['condition']}/P={row['level']}/putaran {row['round']}"
+            for _, row in failed_rounds.iterrows()
+        ]
+        failed_round_note = (
+            "- Tabel resource menampilkan window mentah, termasuk putaran pipeline "
+            "dengan build gagal jika datanya terkumpul ("
+            + ", ".join(failed_round_labels)
+            + "); statistik durasi pipeline mengecualikan putaran tersebut."
+        )
     lines.extend([
         "",
         "### Catatan interpretasi",
@@ -721,14 +915,13 @@ def resource_summary_markdown(resources: pd.DataFrame) -> list[str]:
         "persentase penggunaan CPU. Durasi window dapat berbeda, jadi bandingkan "
         "nilai node dan total antar-kondisi dengan memperhatikan durasi serta "
         "jumlah pipeline/request yang diselesaikan.",
-        "- Tabel menampilkan window mentah. K0/P=5 mencakup putaran 5 yang memiliki "
-        "build gagal; anomali dan estimasi terpisah dicatat di `anomalies.csv`.",
+        failed_round_note,
         "",
         "### Grafik resource",
         "",
-        "- [Performa berurutan](resource-performance.png)",
-        "- [Pipeline konkuren](resource-concurrent-pipelines.png)",
-        "- [Admission konkuren](resource-concurrent-admission.png)",
+        "- [Performa berurutan](plots/boxplot-swarm/resource-performance/boxplot-swarm.png)",
+        "- [Pipeline konkuren](plots/boxplot-swarm/resource-concurrent-pipelines/boxplot-swarm.png)",
+        "- [Admission konkuren](plots/boxplot-swarm/resource-concurrent-admission/boxplot-swarm.png)",
         "",
     ])
     return lines
@@ -874,7 +1067,7 @@ def main() -> None:
         "",
         f"Rasio rata-rata total artifact bytes K2/K1: {format_value(size_ratio)}.",
         "",
-        "## Boxplot",
+        "## Boxplot + swarm",
         "",
         "Semua grafik menyertakan legenda untuk K0/K1/K2, P, C, dan n. Grafik "
         "pipeline_ms memisahkan build berurutan dan putaran konkuren P=3/P=5. "
@@ -888,11 +1081,17 @@ def main() -> None:
         "admission_ms memisahkan pengujian berurutan dan konkuren C=1, C=5, serta "
         "C=10. Setiap panel memakai rentang sumbu-Y tersendiri, jadi perhatikan "
         "angka skala saat membandingkan panel. Sampel admission konkuren adalah "
-        "rata-rata per putaran (n=3 per kondisi dan level C), sedangkan sampel "
+        "rata-rata per putaran, bukan setiap request individual, sedangkan sampel "
         "berurutan berasal dari run individual. "
         "Pada P=3/P=5, build dalam putaran yang sama berjalan bersamaan sehingga "
         "uji Mann–Whitney berbasis build bersifat eksploratif karena sampel dapat "
-        "berkorelasi.",
+        "berkorelasi. Versi boxplot + swarm menampilkan setiap sampel sebagai "
+        "titik di atas boxplot; untuk resource, setiap titik adalah satu window "
+        "pengukuran.",
+        "",
+        "- [Pipeline](plots/boxplot-swarm/pipeline_ms/boxplot-swarm.png)",
+        "- [Signing](plots/boxplot-swarm/sign_ms/boxplot-swarm.png)",
+        "- [Admission](plots/boxplot-swarm/admission_ms/boxplot-swarm.png)",
         "",
     ])
     (RESULTS / "summary.md").write_text("\n".join(md), encoding="utf-8")
@@ -902,7 +1101,10 @@ def main() -> None:
     create_admission_plot(distributions)
     create_resource_plots(resources)
     with (RESULTS / "summary.md").open("a", encoding="utf-8") as file:
-        file.write("\n" + "\n".join(resource_summary_markdown(resources)))
+        file.write(
+            "\n"
+            + "\n".join(resource_summary_markdown(resources, pipeline_failures))
+        )
 
     print(f"Ringkasan tersimpan: {summary_path} dan {RESULTS / 'summary.md'}")
 

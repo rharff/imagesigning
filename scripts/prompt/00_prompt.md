@@ -42,7 +42,7 @@ reason,kubectl_ms. Ambil reason dari pesan penolakan setelah kata "rejected:" (k
 jika diterima). Cetak ringkasan false negative dan false positive per kondisi.
 
 Tugas 3: scripts/run-performance.sh
-20 iterasi, dan tiap iterasi menjalankan berurutan K0, K1, K2. Per kondisi: picu job
+20 iterasi; urutan K0, K1, K2 diseimbangkan antar-iterasi. Per kondisi: picu job
 Jenkins kondisi itu lewat API (curl -u user:token), tunggu selesai, lalu:
 - ambil durasi tiap stage (termasuk stage bersarang) dan durasi total dalam milidetik
   dari wfapi/describe, serta waktu mulai dan selesai build;
@@ -58,13 +58,15 @@ image_ref, tanda tangan mentah dan base64, ukuran file kunci publik, payload, ma
 config, layer, index_bytes, total_artifact_bytes).
 
 Tugas 4: scripts/run-concurrent-pipelines.sh
-Untuk P = 3 dan 5, kondisi K0, K1, K2, 5 putaran: picu P build serentak pada job kondisi
+Untuk P = 3 dan 5, kondisi K0, K1, K2, 20 putaran dengan urutan kondisi dan P yang
+diseimbangkan antar-putaran: picu P build serentak pada job kondisi
 itu (periksa dan beri peringatan jika job tidak mengizinkan build paralel), tunggu semuanya
 selesai, tambahkan stage tiap build ke stages.csv dan jendela waktu putaran ke windows.csv
 (test,condition,level,round,start_ms,end_ms). Catat jumlah build yang gagal.
 
 Tugas 5: scripts/run-concurrent-admission.sh
-Untuk K1 dan K2, C = 1, 5, 10, 3 putaran, 50 permintaan per putaran dengan paralelisme C
+Untuk K1 dan K2, C = 1, 5, 10, 20 putaran dengan urutan kondisi dan C yang
+diseimbangkan antar-putaran, 50 permintaan per putaran dengan paralelisme C
 (xargs -P): kubectl create --dry-run=server untuk Pod sah (digest LEGIT dari config.env),
 nama unik. Per permintaan tulis admission.csv (condition,level,round,request,start_ms,
 end_ms,exit_code,decision,reason). Per putaran tambahkan jendela waktu ke windows.csv,
@@ -75,8 +77,9 @@ Baca CSV di results/. Per kondisi dan metrik (pipeline_ms, stage Sign, admission
 apply_ms) hitung n, rata-rata, simpangan baku, median, dan persentil ke-95. Hitung
 overhead relatif terhadap K0 ((X_K - X_K0) / X_K0 x 100%), selisih K1 vs K2, rasio ukuran
 artefak K2/K1, dan uji Mann-Whitney U (K0 vs K1, K0 vs K2, K1 vs K2, alpha 5%). Tulis
-results/summary.csv dan results/summary.md, serta boxplot PNG untuk pipeline_ms, sign_ms,
-dan admission_ms.
+results/summary.csv dan results/summary.md. Buat hanya grafik boxplot + swarm
+untuk pipeline_ms, sign_ms, admission_ms, dan resource, dikelompokkan per metrik
+di results/plots/boxplot-swarm/<metric>/.
 
 Tugas 7: scripts/collect-resources.py
 Ambil data CPU dan memori dari Prometheus HTTP API (PROM_URL di config.env, sumber

@@ -22,6 +22,7 @@ Menjalankan dry-run admission untuk image sah K1/K2 dengan tingkat paralel
 ADMISSION_LEVELS, ADMISSION_REQUESTS per putaran, selama ADMISSION_ROUNDS.
 Sebelum tiap level concurrency, satu gelombang warm-up (sebanyak C request)
 dijalankan dan dicatat terpisah di admission-warmup.csv.
+Urutan kondisi dan level pengukuran diseimbangkan antar-putaran.
 Hasil pengukuran ditulis ke admission.csv, windows.csv, dan admission-rounds.csv.
 HELP
   exit 0
@@ -57,11 +58,13 @@ csv_init "$warmup_file" 'condition,level,round,request,start_ms,end_ms,exit_code
 csv_init "$windows_file" 'test,condition,level,round,start_ms,end_ms'
 csv_init "$rounds_file" 'condition,level,round,denied_valid_image,average_duration_ms,decision_log_count'
 
-for condition in K1 K2; do
+read -r -a levels <<< "$ADMISSION_LEVELS"
+conditions=(K1 K2)
+[[ ${#levels[@]} -gt 0 ]] || die "ADMISSION_LEVELS tidak boleh kosong"
+for condition in "${conditions[@]}"; do
   image="$(condition_image "$condition")"
   validate_digest_ref "$image"
-  selector="$(condition_verifier_selector "$condition")"
-  for level in $ADMISSION_LEVELS; do
+  for level in "${levels[@]}"; do
     [[ "$level" =~ ^[1-9][0-9]*$ ]] || die "ADMISSION_LEVELS memuat nilai tidak valid: $level"
 
     warmup_complete=true
@@ -121,8 +124,18 @@ for condition in K1 K2; do
     ' "$warmup_file")"
     ((denied_warmup == 0)) ||
       die "Warm-up image sah ditolak untuk $condition C=$level"
+  done
+done
 
-    for ((round = 1; round <= ADMISSION_ROUNDS; round++)); do
+for ((round = 1; round <= ADMISSION_ROUNDS; round++)); do
+  level_offset=$(((round - 1) % ${#levels[@]}))
+  for ((level_index = 0; level_index < ${#levels[@]}; level_index++)); do
+    level="${levels[$(((level_index + level_offset) % ${#levels[@]}))]}"
+    condition_offset=$(((round - 1 + level_index) % ${#conditions[@]}))
+    for ((condition_index = 0; condition_index < ${#conditions[@]}; condition_index++)); do
+      condition="${conditions[$(((condition_index + condition_offset) % ${#conditions[@]}))]}"
+      image="$(condition_image "$condition")"
+      selector="$(condition_verifier_selector "$condition")"
       window_pattern="\"concurrent-admission\",\"$condition\",\"$level\",\"$round\","
       round_pattern="\"$condition\",\"$level\",\"$round\","
       if csv_has "$windows_file" "$window_pattern" &&

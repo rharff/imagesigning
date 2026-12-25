@@ -51,9 +51,9 @@ Isi `scripts/config.env` secara lokal. Jangan commit file tersebut. Pastikan:
 - Credential registry dan `POD_IMAGE_PULL_SECRET` diisi bila registry private
   dan cluster memerlukannya.
 
-Nilai default eksperimen penuh adalah 10 ulangan keamanan, 20 iterasi performa,
-pipeline konkuren P=3 dan P=5 selama 5 putaran, serta admission konkuren C=1/5/10
-selama 3 putaran dengan 50 request per putaran. Semua nilai ini dapat diubah di
+Nilai default eksperimen adalah 10 ulangan keamanan, 20 iterasi performa,
+pipeline konkuren P=3 dan P=5 selama 20 putaran, serta admission konkuren C=1/5/10
+selama 20 putaran dengan 50 request per putaran. Semua nilai ini dapat diubah di
 `config.env`.
 
 ## 3. Pilih direktori hasil run
@@ -128,15 +128,29 @@ bash scripts/run-concurrent-admission.sh
 - **Security**: server-side dry-run untuk K0/K1/K2 dan skenario S1–S4. Tidak
   membuat Pod eksperimen.
 - **Performance**: menjalankan Jenkins job K0/K1/K2 berurutan, mengukur pipeline,
-  apply, stage, dan ukuran artefak.
+  apply, stage, dan ukuran artefak. Default menghasilkan 20 build per kondisi
+  (60 build keseluruhan); urutan kondisi diseimbangkan antar-iterasi.
 - **Concurrent pipelines**: memicu Jenkins build serentak. Pada default penuh
-  ada 120 build; prosesnya dapat lama. Biarkan Jenkins, cluster, koneksi jaringan,
-  dan komputer tetap aktif.
-- **Concurrent admission**: mengirim 900 server-side dry-run pada default penuh.
+  ada 120 putaran dan 480 build; prosesnya dapat lama. Urutan kondisi dan level
+  diseimbangkan antar-putaran untuk mengurangi bias akibat perubahan beban cluster.
+  Biarkan Jenkins, cluster, koneksi jaringan, dan komputer tetap aktif.
+- **Concurrent admission**: mengirim 6.000 server-side dry-run pada default penuh
+  (120 putaran terukur; 50 request per putaran). Urutan kondisi dan level
+  diseimbangkan antar-putaran.
   Sebelum pengukuran, skrip menjalankan satu gelombang warm-up per kombinasi
   kondisi dan C (jumlah request warm-up sama dengan C). Default menambah 32
   request warm-up, dicatat terpisah di `admission-warmup.csv` dan tidak masuk
-  ke metrik atau jumlah 900 request pengukuran. Tidak membuat Pod permanen.
+  ke metrik atau jumlah 6.000 request pengukuran. Tidak membuat Pod permanen.
+
+Unit observasi untuk durasi putaran pipeline dan resource admission adalah satu
+putaran, bukan setiap build/request di dalamnya. Dengan 20 putaran, setiap
+kondisi/level memiliki 20 observasi putaran. Admission juga menghasilkan 1.000
+request per kondisi/level, tetapi 50 request dalam satu putaran bukan 50
+observasi putaran terpisah. Putaran berulang pada cluster yang sama mungkin
+masih dipengaruhi perubahan waktu/beban; penyeimbangan urutan membantu
+mengurangi bias tersebut. Jumlah 20 memperbesar dan menyeimbangkan data
+dibanding skenario lama, tetapi bukan jaminan formal bahwa sampel cukup untuk
+mendeteksi setiap kemungkinan selisih.
 
 Sebelum mulai, `--help` tersedia pada skrip shell dan skrip Python:
 
@@ -167,6 +181,9 @@ Buat ringkasan statistik dan grafik setelah collector selesai:
 RESULTS_DIR="$RESULTS_DIR" python3 scripts/analyze.py
 ```
 
+Analyzer hanya membuat grafik boxplot + swarm di `plots/boxplot-swarm/`,
+dikelompokkan lagi per metrik. CSV dan ringkasan tetap di folder hasil utama.
+
 ## 8. Periksa kelengkapan hasil
 
 Pada nilai default dan run tanpa interupsi, jumlah baris data yang diharapkan:
@@ -176,12 +193,12 @@ Pada nilai default dan run tanpa interupsi, jumlah baris data yang diharapkan:
 | `security.csv` | 120 |
 | `performance.csv` | 60 |
 | `size.csv` | 40 |
-| `pipeline-failures.csv` | 30 |
-| `windows.csv` | 48 (30 pipeline + 18 admission) |
-| `admission.csv` | 900 |
+| `pipeline-failures.csv` | 120 |
+| `windows.csv` | 240 (120 pipeline + 120 admission) |
+| `admission.csv` | 6.000 |
 | `admission-warmup.csv` | 32 (request warm-up; terpisah dari pengukuran) |
-| `admission-rounds.csv` | 18 |
-| `resources.csv` | 396 |
+| `admission-rounds.csv` | 120 |
+| `resources.csv` | 960 |
 | `idle.csv` | 2 |
 
 Angka tersebut tidak termasuk header dan berubah jika jumlah ulangan dikurangi.
